@@ -1,0 +1,43 @@
+{
+  "models": {
+    "openai/gpt-6.1-sol": {
+      "provider": "openrouter",
+      "model_id": "openai/gpt-6.1-sol"
+    },
+    "openai/gpt-6.2-sol": {
+      "provider": "openrouter",
+      "model_id": "openai/gpt-6.2-sol"
+    },
+    "openai/gpt-6.1-terra": {
+      "provider": "openrouter",
+      "model_id": "openai/gpt-6.1-terra"
+    },
+    "openai/gpt-6.1-terra-pro": {
+      "provider": "openrouter",
+      "model_id": "openai/gpt-6.1-terra-pro"
+    },
+    "openai/gpt-6-sol": {
+      "provider": "openrouter",
+      "model_id": "openai/gpt-6-sol"
+    },
+    "openai/gpt-6-astra": {
+      "provider": "openrouter",
+      "model_id": "openai/gpt-6-astra"
+    },
+    "openai/gpt-6.2-astra": {
+      "provider": "openrouter",
+      "model_id": "openai/gpt-6.2-astra"
+    },
+    "xai/grok-4.7": {
+      "provider": "xai",
+      "model_id": "grok-4.7"
+    }
+  },
+  "prefix_rules": [
+    {
+      "from_prefix": "openrouter/",
+      "to_provider": "openrouter",
+      "to_model_id_prefix": ""
+    }
+  ]
+}

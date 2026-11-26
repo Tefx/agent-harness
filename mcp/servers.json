@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "vectl": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "vectl>=0.9.3",
+        "vectl",
+        "mcp"
+      ],
+      "exposure": "deferred"
+    }
+  }
+}

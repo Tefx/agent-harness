@@ -1,0 +1,234 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+
+def put(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+
+
+def get(path: Path) -> dict:
+    return json.loads(path.read_text())
+
+
+def run(root: Path, env: dict, script: str, *args: str, ok: bool = True) -> subprocess.CompletedProcess:
+    result = subprocess.run([sys.executable, str(root / "scripts" / script), *args],
+                            env=env, capture_output=True, text=True, timeout=10)
+    assert (result.returncode == 0) == ok, result.stdout + result.stderr
+    return result
+
+
+def test_overlay_install_then_public_reconciles_only_managed_assets(isolated_harness) -> None:
+    root, home, pi, env = isolated_harness
+    overlay = root / "private"
+    put(overlay / "pi/settings.overlay.json", {"packages": ["npm:pi-larva@^0.8.12", "~/local-plugin"],
+                                               "nunc": {"_replace": True, "extra": True},
+                                               "theme": {"_delete": True}, "defaultProvider": "example"})
+    (overlay / "AGENTS.local.md").write_text("\nLocal guidance.\n")
+    put(overlay / "mcp/servers.overlay.json", {"mcpServers": {
+        "gateway": {"command": "gateway", "args": ["--config", "${OVERLAY_DIR}/mcp/tela.yaml"],
+                    "env": {"PREFIX": "${HOME}/prefix", "TOKEN": "${FIXTURE_TOKEN}"},
+                    "toolExposure": {"read_*": "direct"}},
+        "vectl": {"env": {"VECTL_PLAN_ADMISSION_TIMEOUT_SECONDS": "99", "CUSTOM": "preserved"}},
+    }})
+    (overlay / "mcp/tela.yaml").write_text('servers: [{args: ["${OVERLAY_DIR}/mcp/shim.mjs"]}]\n')
+    put(overlay / "pi/trust.seed.json", {"~/projects": True, "~/new-project": True})
+    put(overlay / "pi/remote/config.json", {"relay": "example"})
+    put(overlay / "pi/rex/layout.json", {"layout": "example"})
+    for parent, file in (("skills/private-skill", "SKILL.md"), ("pi/extensions", "private.ts")):
+        path = overlay / parent / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture")
+    (overlay / "models.overlay.yaml").write_text("fast: example/fast\n")
+    (overlay / "agents.overlay.yaml").write_text("agents: {general: {thinking: low}}\n")
+    legacy = home / "old-settings.json"
+    host_state = {"hostIdentity": "fixture-host", "packages": ["/stale/development-package"]}
+    put(legacy, host_state)
+    pi.mkdir()
+    (pi / "settings.json").symlink_to(legacy)
+    adapter = pi / "scripts/vectl_plan_mutation_admission.py"
+    adapter.parent.mkdir()
+    old_adapter = home / "legacy-adapter"
+    old_adapter.write_bytes(b"legacy content")
+    old_adapter.chmod(0o755)
+    adapter.symlink_to(old_adapter)
+    put(pi / "trust.json", {str(home / "projects"): False, "/custom": True})
+    put(pi / "mcp.json", {"mcpServers": {"invar": {"command": "retired"}, "local": {"command": "local"}}})
+    put(pi / "mcp-adapter.json", {"mcp-servers": {"old-custom": {"command": "legacy-custom"}}})
+    skills = pi / "skills"
+    skills.mkdir()
+    (skills / "file-owned-by-user").write_text("content")
+    (skills / "third-party").symlink_to(home / ".agents/skills/third-party")
+    (skills / "legacy-link").symlink_to(root / "discontinued")
+    env["FIXTURE_TOKEN"] = "fixture-secret"
+    onboarding_seed = home / "onboarding.json"
+    put(onboarding_seed, {"fixture": True})
+    (pi / "mcp-onboarding.json").symlink_to(onboarding_seed)
+
+    run(root, env, "build.py", "--overlay", str(overlay), "--install")
+    build = root / ".build/pi"
+    assert not (pi / "mcp-onboarding.json").is_symlink()
+    assert get(pi / "mcp-onboarding.json") == {"fixture": True}
+    for target in (build, pi):
+        for name in ("AGENTS.md", "models.json"):
+            assert stat.S_IMODE((target / name).stat().st_mode) == 0o644
+        for name in ("mcp.json", "tela.yaml"):
+            assert stat.S_IMODE((target / name).stat().st_mode) == 0o600
+    assert stat.S_IMODE((build / "settings.base.merged.json").stat().st_mode) == 0o600
+    for name in ("settings.json", "trust.json", "mcp-onboarding.json", ".harness-managed.json"):
+        assert stat.S_IMODE((pi / name).stat().st_mode) == 0o600
+    for path in (build / "larva").glob("*.json"):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o644
+        assert stat.S_IMODE((home / ".pi/larva" / path.name).stat().st_mode) == 0o644
+    assert (build / "AGENTS.md").read_text().endswith("\n\nLocal guidance.\n")
+    assert get(build / "larva/thinking-policy.json")["personas"]["general"] == "low"
+    assert get(build / "larva/model-map.codex.json") == get(build / "larva/model-map.json")
+    assert get(legacy) == host_state and not (pi / "settings.json").is_symlink()
+    settings = get(pi / "settings.json")
+    assert settings["hostIdentity"] == "fixture-host"
+    assert settings["nunc"] == {"extra": True} and "theme" not in settings
+    assert settings["packages"] == ["npm:pi-larva@^0.8.12", "npm:pi-nunc@^0.3.4", str(home / "local-plugin")]
+    assert get(pi / "trust.json") == {str(home / "projects"): False, str(home / "new-project"): True, "/custom": True}
+    servers = get(pi / "mcp.json")["mcpServers"]
+    assert set(servers) == {"local", "old-custom", "gateway", "vectl"}
+    assert servers["gateway"]["args"][-1] == str(pi / "tela.yaml")
+    assert servers["gateway"]["env"] == {"PREFIX": str(home / "prefix"), "TOKEN": "fixture-secret"}
+    assert get(build / "mcp.json")["mcpServers"]["gateway"]["env"]["TOKEN"] == "${FIXTURE_TOKEN}"
+    assert yaml.safe_load((pi / "tela.yaml").read_text())["servers"][0]["args"] == [str(overlay / "mcp/shim.mjs")]
+    assert not adapter.is_symlink() and old_adapter.read_bytes() == b"legacy content"
+    vectl_env = servers["vectl"]["env"]
+    assert vectl_env["CUSTOM"] == "preserved"
+    assert vectl_env["VECTL_PLAN_ADMISSION_EXECUTABLE"] == str(adapter)
+    assert vectl_env["VECTL_PLAN_ADMISSION_EXECUTABLE_SHA256"] == "sha256:" + hashlib.sha256(adapter.read_bytes()).hexdigest()
+    assert vectl_env["VECTL_PLAN_ADMISSION_TIMEOUT_SECONDS"] == "30"
+    inode = adapter.stat().st_ino
+    assert (pi / "extensions/private.ts").is_symlink()
+    assert (home / ".config/rex/layout.json").is_symlink()
+    assert (home / ".pi/remote/config.json").is_symlink()
+    assert not (skills / "legacy-link").is_symlink()
+
+    run(root, {**env, "HARNESS_OVERLAY_DIR": str(overlay)}, "build.py", "--no-overlay", "--install")
+    assert adapter.stat().st_ino == inode
+    assert set(get(pi / "mcp.json")["mcpServers"]) == {"local", "old-custom", "vectl"}
+    assert "defaultProvider" not in get(pi / "settings.json") and not (pi / "tela.yaml").exists()
+    assert not (pi / "extensions/private.ts").is_symlink()
+    assert not (home / ".config/rex/layout.json").is_symlink()
+    assert not (home / ".pi/remote/config.json").is_symlink()
+    assert (skills / "third-party").is_symlink() and (skills / "file-owned-by-user").is_file()
+
+
+def test_overlay_legacy_names_apply_only_without_a_manifest(isolated_harness) -> None:
+    root, home, pi, env = isolated_harness
+    overlay = root / "private"
+    put(overlay / "pi/legacy-managed.json", {
+        "skills": ["old-skill"], "extensions": ["old.ts"],
+        "rex": ["layout.json", "custom.json"], "remote": ["config.json"],
+        "mcp_servers": ["old-server"],
+    })
+    legacy = home / "dotfiles/old-harness"
+    old_links = {
+        pi / "skills/old-skill": legacy / "skills/old-skill",
+        pi / "extensions/old.ts": legacy / "pi/extensions/old.ts",
+        home / ".config/rex/layout.json": legacy / "pi/rex/layout.json",
+        home / ".pi/remote/config.json": legacy / "pi/remote/config.json",
+    }
+    foreign = home / ".config/rex/custom.json"
+    core_link = pi / "skills/harness-rsi"
+    for link, target in {**old_links, foreign: legacy / "rex/custom.json",
+                         core_link: legacy / "skills/harness-rsi"}.items():
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target)
+    mcp = pi / "mcp.json"
+    put(mcp, {"mcpServers": {"old-server": {"command": "local"}, "invar": {"command": "retired"}}})
+    manifest = pi / ".harness-managed.json"
+
+    run(root, env, "build.py", "--no-overlay", "--install")
+    assert core_link.resolve() == root / "skills/harness-rsi"
+    assert all(link.readlink() == target for link, target in old_links.items())
+    assert set(get(mcp)["mcpServers"]) == {"old-server", "vectl"}
+
+    run(root, env, "build.py", "--overlay", str(overlay), "--install")
+    assert all(link.readlink() == target for link, target in old_links.items())
+    assert "old-server" in get(mcp)["mcpServers"]
+
+    manifest.unlink()
+    put(overlay / "pi/rex/layout.json", {})
+    put(overlay / "pi/remote/config.json", {})
+    run(root, env, "build.py", "--overlay", str(overlay), "--install")
+    assert not (pi / "skills/old-skill").is_symlink()
+    assert not (pi / "extensions/old.ts").is_symlink()
+    assert (home / ".config/rex/layout.json").readlink() == overlay / "pi/rex/layout.json"
+    assert (home / ".pi/remote/config.json").readlink() == overlay / "pi/remote/config.json"
+    assert foreign.readlink() == legacy / "rex/custom.json"
+    assert set(get(mcp)["mcpServers"]) == {"vectl"}
+
+
+def test_resolution_fails_closed_before_output(isolated_harness) -> None:
+    root, home, _, env = isolated_harness
+    bad = str(home / "does-not-exist")
+    for script, mode in (("build.py", []), ("sync_larva.py", ["--write-policies", str(home / "out")])):
+        assert "Overlay directory does not exist" in run(root, env, script, "--overlay", bad, *mode, ok=False).stderr
+        assert "Overlay directory does not exist" in run(root, {**env, "HARNESS_OVERLAY_DIR": bad}, script, *mode, ok=False).stderr
+    assert not (root / ".build").exists() and not (home / "out").exists()
+    (root / "private/.git").mkdir(parents=True)
+    run(root, env, "build.py")
+    assert not (root / ".build/pi/tela.yaml").exists()
+    (root / "private/AGENTS.local.md").write_text("Detected overlay\n")
+    run(root, env, "build.py")
+    assert (root / ".build/pi/AGENTS.md").read_text().endswith("Detected overlay\n")
+
+
+def test_native_models_merge_entries_by_id(isolated_harness) -> None:
+    root, home, _, env = isolated_harness
+    overlay = home / "overlay"
+    source = root / "pi/profile/models.base.json"
+    put(source, {"providers": {"example": {"baseUrl": "https://example.test", "models": [
+        {"id": "a", "name": "A", "maxTokens": 10}, {"id": "b", "name": "B"},
+    ]}}})
+    put(overlay / "pi/models.overlay.json", {"providers": {"example": {"models": [
+        {"id": "a", "maxTokens": 20}, {"id": "b", "_delete": True}, {"id": "c", "name": "C"},
+    ]}}})
+    run(root, env, "build.py", "--overlay", str(overlay))
+    assert get(root / ".build/pi/models.json")["providers"]["example"] == {
+        "baseUrl": "https://example.test", "models": [{"id": "a", "name": "A", "maxTokens": 20},
+                                                     {"id": "c", "name": "C"}],
+    }
+
+
+def test_install_updates_outdated_npm_package_and_prunes_only_dead_children(isolated_harness) -> None:
+    root, home, pi, env = isolated_harness
+    bin_dir = home / "bin"
+    bin_dir.mkdir()
+    fake_pi = bin_dir / "pi"
+    fake_pi.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$HOME/update-log"\n')
+    fake_pi.chmod(0o755)
+    env.update(PATH=str(bin_dir), PI_OFFLINE="0")
+    modules = pi / "npm/node_modules"
+    put(modules / "pi-larva/package.json", {"version": "0.8.9"})
+    put(modules / "pi-nunc/package.json", {"version": "0.3.10"})
+
+    runtime = home / ".pi/larva/runtime"
+    with subprocess.Popen([sys.executable, "-c", "pass"], env=env) as child:
+        dead = runtime / f"child-{child.pid}-exited"
+    live = runtime / f"child-{os.getpid()}-active"
+    malformed = runtime / "child-not-a-pid-unchanged"
+    for path in (dead, live, malformed):
+        path.mkdir(parents=True)
+    symlink = runtime / f"child-{child.pid}-link"
+    symlink.symlink_to(live)
+
+    run(root, env, "build.py", "--no-overlay", "--install")
+    assert (home / "update-log").read_text().splitlines() == ["update", "--extensions"]
+    assert not dead.exists() and live.is_dir() and malformed.is_dir() and symlink.is_symlink()
+    put(modules / "pi-larva/package.json", {"version": "0.8.12"})
+    run(root, env, "build.py", "--no-overlay", "--install")
+    assert (home / "update-log").read_text().splitlines() == ["update", "--extensions"]

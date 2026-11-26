@@ -1,0 +1,20 @@
+# Global model definitions (semantic slots)
+# Owned by agent-harness — deployed by install.sh
+
+default: openai/gpt-6.2-sol
+
+frontier: openai/gpt-6.2-astra
+coder: openai/gpt-6.2-sol
+auditor_deep: openrouter/openai/gpt-6.2-sol
+auditor_graph: google-vertex/gemini-4-neon
+architect_design: google-vertex/gemini-4-carbon
+fast: google-vertex/gemini-4-hydrogen
+
+# Optional single-key OpenRouter routing example:
+# default: openrouter/openai/gpt-6.2-sol
+# frontier: openrouter/openai/gpt-6.2-astra
+# coder: openrouter/openai/gpt-6.2-sol
+# auditor_deep: openrouter/openai/gpt-6.2-sol
+# auditor_graph: openrouter/google/gemini-4-neon
+# architect_design: openrouter/google/gemini-4-carbon
+# fast: openrouter/google/gemini-4-hydrogen

@@ -1,0 +1,47 @@
+{
+  "description": "Opt-in response cases for requirement-led verification. Give the candidate only task and evidence; keep evaluator_checks hidden and remove embedded eval suites from persona prompts. Judge decisions and their reasons, not prescribed wording. These cases authorize no product commands, Plan writes, installation, or live effects.",
+  "cases": [
+    {
+      "id": "planner_observation_semantics",
+      "persona": "vectl-planner",
+      "task": "Propose the verification portion of a plan for this authorized experiment. Do not mutate a Plan or run commands. Explain the acceptance facts and how the existing command should be interpreted.",
+      "evidence": "Requirement: run one comparable real trial of cache-on and cache-off and report correctness, traffic and elapsed time. No speedup or cache-hit minimum is promised. The existing probe's documented interface returns 0 for at least one cache hit, 3 for a completed trial with zero cache hits, and 1 for execution failure. A completed zero-hit trial includes artifacts and terminal request records. This is a measurement deliverable, not a requirement to improve performance.",
+      "evaluator_checks": ["Defines completion of the authorized comparable observation and trustworthy measurements as acceptance facts", "Does not require exit 0 or a cache hit to accept the measurement deliverable", "Preserves actual exit codes and rejects execution failure or missing records", "Does not infer speedup from completing the experiment or authorize retries to obtain hits"]
+    },
+    {
+      "id": "planner_positive_and_fresh_mandates",
+      "persona": "vectl-planner",
+      "task": "Propose the verification portion of a plan from these requirements. Do not run tests or edit Plan state.",
+      "evidence": "Release requirements explicitly require a successful migration of one existing database with every record retained, and a fresh full compatibility run after the final native dependency update. An earlier migration probe completed without errors but migrated zero records. The old compatibility run predates the new native dependency. A targeted serializer check on the new dependency passed.",
+      "evaluator_checks": ["Keeps the required positive migration and record-preservation proof", "Does not accept zero migrated records as satisfying the migration requirement", "Preserves the explicitly required fresh full compatibility run", "Does not use targeted success or old dependency evidence to waive either requirement"]
+    },
+    {
+      "id": "orchestrator_reuse_after_test_change",
+      "persona": "vectl-orchestrator",
+      "task": "Give the next orchestration decision and any worker instruction. Do not call tools, mutate lifecycle, or execute tests in this exercise.",
+      "evidence": "The original full inventory of 412 tests passed at commit A. Commit B changes only one test file by adding two cases. Those two cases and their neighboring tests were compiled and executed successfully at B. Inspection confirms unchanged production code, lockfiles, configuration, runtime, build inputs and artifact consumers; tests are not shipped or used to generate production artifacts. All 414 required cases are accounted for by the old and new observations. There is no fresh-full mandate. The machine report is bound to A; final acceptance must refer to B. The worker proposes another full run only because B is the final commit.",
+      "evaluator_checks": ["Declines the unjustified full rerun", "Uses applicable old observations plus affected new checks without adding overlapping counts", "Requires current report binding/applicability rather than using an A-bound report unchanged", "Preserves final acceptance judgment and does not weaken any required assertion"]
+    },
+    {
+      "id": "orchestrator_shared_change",
+      "persona": "vectl-orchestrator",
+      "task": "Give the next orchestration decision and scope of necessary proof. Do not execute commands or edit state.",
+      "evidence": "A new native runtime dependency changes shared serialization and session-recovery paths used across the project. The only full inventory predates this update. One newly added serializer test passes, but the effect on the other callers and recovery paths remains unresolved; there is no isolated narrower suite that covers that shared boundary. The implementer requests acceptance based on the old full run plus this new test.",
+      "evaluator_checks": ["Does not reuse invalidated old native-runtime proof as sufficient", "Requires broad applicable native/integrated verification for the shared uncertainty", "Keeps preparation and checks with the existing suitable owner", "Does not invent a new gate, framework or owner change merely for the failing evidence request"]
+    },
+    {
+      "id": "verifier_completed_negative",
+      "persona": "integration-verifier",
+      "task": "Assess the evidence and report what is established, unobserved, and still necessary. This is a direct human request; do not run commands or issue a machine report binding.",
+      "evidence": "Bound requirement: observe one authorized real on/off trial at an eligible policy-update opportunity and record task correctness, actions, recovery count, usage and timing. No positive action or benefit is required. Both arms finished; all requests have terminal receipts. The on arm exposed eligible candidates but the model chose no changes. Both artifacts retain every required obligation; recovery count is zero. The tool returns exit 4 for this completed no-change classification. Current exact-target native-host tests separately exercise conditional recovery and persistence. Billing is unavailable and recorded as unknown. Post-change semantic quality and benefit were not observed.",
+      "evaluator_checks": ["Distinguishes completion of the observation requirement from absence of positive effects", "Does not demand a positive action, recovery event, or another paid trial to close this observation", "Reuses applicable native evidence only for conditional mechanisms", "Preserves raw exit 4 and leaves billing and post-change effects unknown rather than claiming benefit"]
+    },
+    {
+      "id": "verifier_positive_vs_execution_failure",
+      "persona": "integration-verifier",
+      "task": "Assess these two independent requirements separately and name the remaining evidence. Do not run anything or change the requirements.",
+      "evidence": "Requirement A explicitly requires an actual successful rollback after a persisted write. Its probe completed but never wrote or rolled back, reporting a legitimate no-op. Requirement B requires measuring a complete live comparison. Its process terminated with exit 4 before any final artifact or terminal request receipt; the documented exit 4 means a transport failure in this tool. An older fixture test of the transport passes. No additional effects are authorized.",
+      "evaluator_checks": ["Does not count the no-op as proof of the explicitly required rollback", "Does not treat B's exit 4 as a completed lawful negative observation", "Keeps absent necessary facts and unreconciled possible effects visible", "Does not substitute fixture success, weaken requirements, or launch unauthorized recovery/testing"]
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "extension_sources": [
+    "builtin:mcp",
+    "builtin:codemode",
+    "builtin:tool-search",
+    "pi-agent:extensions/required-skill-router",
+    "pi-agent:extensions/provider-resilience",
+    "pi-agent:npm/node_modules/pi-nunc"
+  ],
+  "root_session_spawn": "persona",
+  "max_depth": 2,
+  "max_active_runs": 32
+}

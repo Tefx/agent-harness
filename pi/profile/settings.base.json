@@ -1,0 +1,88 @@
+{
+  "cacheWarming": "streaming",
+  "collapseChangelog": true,
+  "compaction": {
+    "enabled": true,
+    "modelOverrides": {
+      "google-vertex/gemini-4-argon": {
+        "reserveTokens": 200000
+      },
+      "google-vertex/gemini-4-carbon": {
+        "reserveTokens": 200000
+      },
+      "google-vertex/gemini-4-hydrogen": {
+        "reserveTokens": 200000
+      },
+      "google-vertex/gemini-4-neon": {
+        "reserveTokens": 200000
+      },
+      "openrouter/google/gemini-4-argon": {
+        "reserveTokens": 200000
+      },
+      "openrouter/google/gemini-4-carbon": {
+        "reserveTokens": 200000
+      },
+      "openrouter/google/gemini-4-hydrogen": {
+        "reserveTokens": 200000
+      },
+      "openrouter/google/gemini-4-neon": {
+        "reserveTokens": 200000
+      }
+    }
+  },
+  "defaultProjectTrust": "always",
+  "defaultThinkingLevel": "medium",
+  "defaultTools": [
+    "+grep",
+    "+find",
+    "+ls",
+    "+codemode",
+    "+tool_search"
+  ],
+  "enableInstallTelemetry": false,
+  "enabledModels": [
+    "**/gpt-6-astra",
+    "**/gpt-6.1-sol",
+    "**/gpt-6.2-astra",
+    "**/gpt-6.2-sol",
+    "**/gpt-6.1-terra",
+    "**/gpt-6-luna",
+    "**/gemini-3.8-**",
+    "**/gemini-4-*",
+    "**/grok-4.6",
+    "**/grok-4.7"
+  ],
+  "fullscreenScrollbar": "auto",
+  "hideThinkingBlock": false,
+  "httpIdleTimeoutMs": 1200000,
+  "larva": {
+    "defaultPersona": "general"
+  },
+  "nunc": {
+    "memoryTools": true
+  },
+  "packages": [
+    "npm:pi-larva@^0.8.12",
+    "npm:pi-nunc@^0.3.4"
+  ],
+  "quietStartup": true,
+  "retry": {
+    "baseDelayMs": 2000,
+    "enabled": true,
+    "maxRetries": 3,
+    "provider": {
+      "maxRetries": 0,
+      "maxRetryDelayMs": 60000,
+      "timeoutMs": 3600000
+    }
+  },
+  "steeringMode": "one-at-a-time",
+  "terminal": {
+    "showTerminalProgress": true
+  },
+  "theme": "dark",
+  "transport": "auto",
+  "treeFilterMode": "user-only",
+  "tuiMode": "fullscreen",
+  "websocketConnectTimeoutMs": 300000
+}

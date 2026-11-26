@@ -1,0 +1,115 @@
+"""Portable build output contracts, without installing to the host."""
+
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from scripts.build import install_seed_json, npm_package_needs_update
+
+
+def _json(path: Path) -> dict:
+    return json.loads(path.read_text())
+
+
+def _put(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+
+
+def _build(root: Path, env: dict, *flags: str) -> Path:
+    subprocess.run([sys.executable, str(root / "scripts/build.py"), *flags],
+                   cwd=root, env=env, check=True, timeout=10)
+    return root / ".build/pi"
+
+
+def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_harness):
+    root, _, pi_dir, env = isolated_harness
+    overlay = root / "private"
+    overlay.mkdir()
+    (overlay / "AGENTS.local.md").write_text("Local guidance must not appear.\n")
+    output = _build(root, env, "--no-overlay")
+    assert (output / "AGENTS.md").read_bytes() == (root / "pi/AGENTS.md").read_bytes()
+    assert _json(output / "settings.base.merged.json")["packages"] == [
+        "npm:pi-larva@^0.8.12", "npm:pi-nunc@^0.3.4",
+    ]
+    assert _json(output / "models.json") == _json(root / "pi/profile/models.base.json")
+    mcp = _json(output / "mcp.json")["mcpServers"]
+    assert set(mcp) == {"vectl"}
+    assert mcp["vectl"]["exposure"] == "deferred"
+    adapter = Path("scripts/vectl_plan_mutation_admission.py")
+    assert mcp["vectl"]["env"] == {
+        "VECTL_PLAN_ADMISSION_EXECUTABLE": str(pi_dir / adapter),
+        "VECTL_PLAN_ADMISSION_EXECUTABLE_SHA256": "sha256:" + hashlib.sha256((root / "pi" / adapter).read_bytes()).hexdigest(),
+        "VECTL_PLAN_ADMISSION_TIMEOUT_SECONDS": "30",
+    }
+    assert not (output / "tela.yaml").exists()
+    assert not pi_dir.exists()
+
+
+def test_overlay_build_renders_merged_profile_and_generated_policies(isolated_harness):
+    root, home, pi_dir, env = isolated_harness
+    overlay = home / "custom-overlay"
+    _put(overlay / "pi/settings.overlay.json", {"theme": "example", "packages": ["~/local-extension"]})
+    _put(overlay / "pi/models.overlay.json", {"providers": {"example": {"baseUrl": "https://example.test"}}})
+    _put(overlay / "mcp/servers.overlay.json", {"mcpServers": {
+        "gateway": {"type": "stdio", "command": "fixture-gateway",
+                    "args": ["--config", "${OVERLAY_DIR}/mcp/tela.yaml"],
+                    "env": {"TOKEN": "${FIXTURE_TOKEN}"}, "directTools": ["sample_read"]},
+    }})
+    (overlay / "AGENTS.local.md").write_text("\nLocal guidance.\n")
+    (overlay / "agents.overlay.yaml").write_text("agents: {general: {thinking: low}}\n")
+    (overlay / "mcp/tela.yaml").write_text('root: "${HOME}/fixtures"\n')
+    output = _build(root, {**env, "FIXTURE_TOKEN": "fixture-secret"}, "--overlay", str(overlay))
+    assert (output / "AGENTS.md").read_text() == (root / "pi/AGENTS.md").read_text().rstrip() + "\n\nLocal guidance.\n"
+    settings = _json(output / "settings.base.merged.json")
+    assert settings["theme"] == "example"
+    assert settings["packages"] == ["npm:pi-larva@^0.8.12", "npm:pi-nunc@^0.3.4", str(home / "local-extension")]
+    providers = _json(output / "models.json")["providers"]
+    assert providers == {**_json(root / "pi/profile/models.base.json")["providers"],
+                         "example": {"baseUrl": "https://example.test"}}
+    servers = _json(output / "mcp.json")["mcpServers"]
+    assert set(servers) == {"vectl", "gateway"}
+    assert servers["gateway"] == {"command": "fixture-gateway", "args": ["--config", str(pi_dir / "tela.yaml")],
+                                   "env": {"TOKEN": "${FIXTURE_TOKEN}"}, "exposure": "deferred",
+                                   "toolExposure": {"sample_read": "direct"}}
+    assert yaml.safe_load((output / "tela.yaml").read_text()) == {"root": str(home / "fixtures")}
+    larva = output / "larva"
+    assert _json(larva / "thinking-policy.json")["personas"]["general"] == "low"
+    denied = _json(larva / "tool-policy.json")["personas"]["vectl-planner"]["deny"]
+    assert {"mcp__vectl__vectl_claim", "mcp__invar__invar_doc_replace"} <= set(denied)
+    assert _json(larva / "model-map.codex.json") == _json(root / "pi/larva/model-map.json")
+    assert not pi_dir.exists()
+
+
+@pytest.mark.parametrize(("spec", "installed", "needs_update"), [
+    ("npm:sample@^0.8.12", "0.8.9", True),
+    ("npm:sample@~0.8.12", "0.8.12", False),
+    ("npm:sample@>=0.8.12", "0.10.1", False),
+    ("npm:@example/sample@1.0.0", "0.99.99", True),
+    ("npm:sample@1.0.0", "1.0.0+fixture", False),
+    ("npm:sample@1.0.0", None, True),
+    ("npm:sample@1.0.0", "invalid", True),
+    ("npm:sample@next", "0.1.0", False),
+    ("npm:sample", None, True),
+    ("/local/sample", None, False),
+])
+def test_npm_package_minimum(tmp_path, spec, installed, needs_update):
+    package = "@example/sample" if spec.startswith("npm:@") else "sample"
+    if installed is not None:
+        _put(tmp_path / package / "package.json", {"version": installed})
+    assert npm_package_needs_update(tmp_path, spec) is needs_update
+
+
+def test_seed_expands_explicit_home_and_preserves_existing_values(tmp_path):
+    home = tmp_path / "selected-home"
+    dest = home / "trust.json"
+    seed = tmp_path / "seed.json"
+    _put(seed, {"~/projects": True, "~/new": True})
+    _put(dest, {str(home / "projects"): False})
+    install_seed_json(dest, seed, home)
+    assert _json(dest) == {str(home / "projects"): False, str(home / "new"): True}

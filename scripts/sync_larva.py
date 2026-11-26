@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+"""Render persona policies and synchronize harness-owned Larva personas."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+PERSONA_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]*(?:/[a-zA-Z0-9][a-zA-Z0-9._:+@-]*)+")
+THINKING_LEVELS = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+READ_TOOLS = {"read", "glob", "find", "grep", "ls"}
+FILESYSTEM_WRITE_TOOLS = {"apply_patch", "edit", "multiedit", "write"}
+INVAR_WRITE_TOOLS = tuple(f"mcp__invar__invar_doc_{op}" for op in ("replace", "insert", "delete"))
+DIRECT_WRITE_TOOLS = FILESYSTEM_WRITE_TOOLS | set(INVAR_WRITE_TOOLS)
+NUNC_MEMORY_TOOLS = ("nunc_memory_read", "nunc_memory_patch")
+PORTABLE_ALLOW_TOOLS = READ_TOOLS | FILESYSTEM_WRITE_TOOLS | {
+    "bash", "webfetch", "websearch", "google_search",
+}
+
+
+def add_overlay_flags(parser: argparse.ArgumentParser) -> None:
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--overlay", type=Path, help="explicit overlay directory")
+    selection.add_argument("--no-overlay", action="store_true", help="use Public Core only")
+
+
+def resolve_overlay(root: Path, overlay: Path | None, no_overlay: bool) -> Path | None:
+    if no_overlay:
+        return None
+    override = os.environ.get("HARNESS_OVERLAY_DIR")
+    explicit = overlay if overlay is not None else (Path(override) if override else None)
+    if explicit is not None:
+        path = explicit.expanduser().resolve()
+        if not path.is_dir():
+            raise ValueError(f"Overlay directory does not exist: {path}")
+        return path
+    candidate = root / "private"
+    if candidate.is_dir() and any(p.name != ".git" for p in candidate.iterdir()):
+        return candidate.resolve()
+    return None
+
+
+def merge_mappings(base: dict, overlay: dict, *, path: tuple[str, ...] = (),
+                   union_keys: frozenset[str] = frozenset(), models_by_id: bool = False) -> dict:
+    """Merge mappings without mutating either source; control markers are not emitted."""
+    result = {} if overlay.get("_replace") is True else dict(base)
+    for key, value in overlay.items():
+        if key in {"_delete", "_replace"}:
+            continue
+        previous = result.get(key)
+        current_path = (*path, key)
+        if isinstance(value, dict):
+            if value.get("_delete") is True:
+                result.pop(key, None)
+            else:
+                result[key] = merge_mappings(
+                    previous if isinstance(previous, dict) else {}, value,
+                    path=current_path, union_keys=union_keys, models_by_id=models_by_id,
+                )
+        elif isinstance(value, list) and key in union_keys:
+            combined = [*(previous if isinstance(previous, list) else []), *value]
+            result[key] = []
+            for entry in combined:
+                if entry not in result[key]:
+                    result[key].append(entry)
+        elif (isinstance(value, list) and models_by_id and len(current_path) == 3
+              and current_path[0] == "providers" and key == "models"):
+            entries = {}
+            for entry in [*(previous if isinstance(previous, list) else []), *value]:
+                if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not entry["id"]:
+                    raise ValueError(f"{'.'.join(current_path)} entries require a non-empty id")
+                ident = entry["id"]
+                if entry.get("_delete") is True:
+                    entries.pop(ident, None)
+                else:
+                    entries[ident] = merge_mappings(entries.get(ident, {}), entry)
+            result[key] = list(entries.values())
+        else:
+            result[key] = value
+    return result
+
+
+def _mapping(value: Any, label: str) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} must be a mapping")
+    return value
+
+
+def _merged_yaml(root: Path, overlay: Path | None, name: str) -> dict:
+    source = root / f"{name}.yaml"
+    base = _mapping(yaml.safe_load(source.read_text()), str(source))
+    extra = overlay / f"{name}.overlay.yaml" if overlay else None
+    if extra is not None and extra.exists():
+        return merge_mappings(base, _mapping(yaml.safe_load(extra.read_text()), str(extra)))
+    return base
+
+
+def _identifier(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not PERSONA_ID.fullmatch(value):
+        raise ValueError(f"Invalid {label}: {value!r}")
+    return value
+
+
+def _level(value: Any, label: str) -> str:
+    if not isinstance(value, str) or value not in THINKING_LEVELS:
+        raise ValueError(f"Invalid thinking level for {label}: {value!r}")
+    return value
+
+
+def _tool_policy(value: Any, label: str) -> dict[str, list[str]]:
+    policy = _mapping(value, label)
+    if set(policy) not in ({"allow"}, {"deny"}):
+        raise ValueError(f"{label} must declare exactly one of allow or deny")
+    mode, tools = next(iter(policy.items()))
+    if not isinstance(tools, list) or not tools or not all(
+        isinstance(name, str) and name and name == name.strip().lower() for name in tools
+    ):
+        raise ValueError(f"{label}.{mode} must be a non-empty list of tool names")
+    if mode == "allow" and not set(tools) <= PORTABLE_ALLOW_TOOLS:
+        raise ValueError(f"{label} names unsupported portable tools: {sorted(set(tools) - PORTABLE_ALLOW_TOOLS)}")
+    return {mode: list(dict.fromkeys(tools))}
+
+
+def pi_runtime_policy(policy: dict[str, list[str]]) -> dict[str, list[str]]:
+    if "allow" in policy:
+        return {"allow": list(dict.fromkeys([
+            *policy["allow"], "codemode", "tool_search", *NUNC_MEMORY_TOOLS,
+        ]))}
+    deny = [name for name in policy["deny"] if name not in NUNC_MEMORY_TOOLS]
+    for i, name in enumerate(deny):
+        for prefix in ("invar", "vectl", "tela"):
+            if name.startswith(prefix + "_"):
+                deny[i] = f"mcp__{prefix}__{name[len(prefix) + 1:]}"
+                break
+    if DIRECT_WRITE_TOOLS.intersection(deny):
+        deny.extend(INVAR_WRITE_TOOLS)
+    return {"deny": list(dict.fromkeys(deny))}
+
+
+def _capabilities(policy: dict[str, list[str]]) -> dict[str, str]:
+    if "allow" in policy:
+        allow = set(policy["allow"])
+        filesystem = ("read_write" if FILESYSTEM_WRITE_TOOLS & allow
+                      else "read_only" if READ_TOOLS & allow else "none")
+        shell = "read_write" if "bash" in allow else "none"
+    else:
+        deny = set(policy["deny"])
+        filesystem = "read_only" if FILESYSTEM_WRITE_TOOLS <= deny else "read_write"
+        shell = "none" if "bash" in deny else "read_write"
+    return {"filesystem": filesystem, "shell": shell}
+
+
+@dataclass(frozen=True)
+class Persona:
+    id: str
+    variant: str
+    spec: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Configuration:
+    active: dict[str, Persona]
+    thinking: dict[str, Any]
+    tools: dict[str, Any]
+
+
+def load_configuration(root: Path, overlay: Path | None) -> Configuration:
+    source = _merged_yaml(root, overlay, "agents")
+    models = _merged_yaml(root, overlay, "models")
+    if "default" not in models or any(
+        not isinstance(value, str) or not MODEL_ID.fullmatch(value) for value in models.values()
+    ):
+        raise ValueError("models.yaml requires default and model IDs in provider/model-id form")
+    agents = _mapping(source.get("agents"), "agents.yaml agents")
+    external = _mapping(source.get("externally_managed_personas", {}), "externally_managed_personas")
+    if not agents or set(agents) & set(external):
+        raise ValueError("Active personas must be non-empty and disjoint from externally managed personas")
+    default = _level(source.get("thinking"), "agents.yaml")
+    active: dict[str, Persona] = {}
+    thinking: dict[str, str] = {}
+    tools: dict[str, dict[str, list[str]]] = {}
+    for persona_id, entry in agents.items():
+        ident = _identifier(persona_id, "persona ID")
+        config = {"model": entry} if isinstance(entry, str) else _mapping(entry, ident)
+        slot = config.get("model", "default")
+        if not isinstance(slot, str) or slot not in models:
+            raise ValueError(f"Unknown model slot for {ident}: {slot!r}")
+        variant = _identifier(config.get("variant", "default"), "variant")
+        name = ident if variant == "default" else f"{ident}.{variant}"
+        text = (root / "agents" / f"{name}.md").read_text()
+        first, marker, remainder = text.partition("\n---\n")
+        if not marker or not first.startswith("---\n"):
+            raise ValueError(f"Missing YAML frontmatter: {name}.md")
+        frontmatter = _mapping(yaml.safe_load(first[4:]), name)
+        description = frontmatter.get("description")
+        spawn = frontmatter.get("can_spawn")
+        if not isinstance(description, str) or not description.strip() or not isinstance(spawn, bool):
+            raise ValueError(f"{name}.md requires a description and boolean can_spawn")
+        policy = _tool_policy(frontmatter.get("tools"), name)
+        active[ident] = Persona(ident, variant, {
+            "id": ident, "prompt": remainder.strip(), "description": description.strip(),
+            "model": models[slot], "spec_version": "0.1.0",
+            "capabilities": _capabilities(policy), "can_spawn": spawn,
+        })
+        thinking[ident] = _level(config.get("thinking", default), ident)
+        tools[ident] = pi_runtime_policy(policy)
+    for persona_id, entry in external.items():
+        ident = _identifier(persona_id, "external persona ID")
+        config = _mapping(entry, ident)
+        if (set(config) != {"spec_owner", "tool_policy", "thinking"}
+            or not isinstance(config["spec_owner"], str) or not config["spec_owner"].strip()):
+            raise ValueError(f"Invalid externally managed persona: {ident}")
+        thinking[ident] = _level(config["thinking"], ident)
+        tools[ident] = pi_runtime_policy(_tool_policy(config["tool_policy"], ident))
+    return Configuration(active, {"schema_version": 1, "default": default, "personas": thinking},
+                         {"personas": tools})
+
+
+def _atomic_replace_file(dest: Path, content: bytes, mode: int = 0o600) -> None:
+    """Replace the directory entry, never open the destination for writing."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.")
+    temp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as output:
+            output.write(content)
+            output.flush()
+            os.fchmod(output.fileno(), mode)
+            os.fsync(output.fileno())
+        os.replace(temp, dest)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def json_bytes(value: dict) -> bytes:
+    return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode()
+
+
+def render_policies(config: Configuration, directory: Path, *, check: bool = False) -> None:
+    for name, policy in (("thinking-policy.json", config.thinking), ("tool-policy.json", config.tools)):
+        path = directory / name
+        rendered = json_bytes(policy)
+        if check:
+            if not path.is_file() or path.read_bytes() != rendered:
+                raise ValueError(f"Policy is missing or stale: {path}")
+        else:
+            _atomic_replace_file(path, rendered, 0o644)
+
+
+def _larva_command() -> list[str]:
+    encoded = os.environ.get("LARVA_CLI_ARGV_JSON", "").strip()
+    if encoded:
+        command = json.loads(encoded)
+        if not isinstance(command, list) or not command or not all(
+            isinstance(part, str) and part.strip() for part in command
+        ):
+            raise ValueError("LARVA_CLI_ARGV_JSON must be a non-empty JSON string array")
+        return command
+    candidate = Path.home() / ".local/bin/larva"
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return [str(candidate)]
+    found = shutil.which("larva")
+    return [found] if found else ["uvx", "--from", "larva>=0.8.12", "larva"]
+
+
+class Registry:
+    def __init__(self, command: list[str]) -> None:
+        self.command = command
+
+    def request(self, *args: str) -> Any:
+        result = subprocess.run([*self.command, *args, "--json"], capture_output=True, text=True)
+        if result.returncode:
+            raise RuntimeError(f"Larva {' '.join(args)} failed: {result.stderr.strip() or result.stdout.strip()}")
+        value = json.loads(result.stdout)
+        if not isinstance(value, dict) or "data" not in value:
+            raise RuntimeError(f"Larva {' '.join(args)} returned an invalid envelope")
+        return value["data"]
+
+    def indexed(self, *args: str) -> dict[str, dict]:
+        entries = self.request(*args)
+        if not isinstance(entries, list) or any(
+            not isinstance(entry, dict) or not isinstance(entry.get("id"), str) for entry in entries
+        ):
+            raise RuntimeError(f"Larva {' '.join(args)} returned invalid records")
+        return {entry["id"]: entry for entry in entries}
+
+    def variants(self, ident: str) -> tuple[str, list[str]]:
+        metadata = self.request("variant", "list", ident)
+        if isinstance(metadata, dict):
+            active, names = metadata.get("active"), metadata.get("variants")
+            if isinstance(active, str) and isinstance(names, list) and all(
+                isinstance(name, str) for name in names
+            ) and active in names:
+                return active, names
+        raise RuntimeError(f"Invalid Larva variant metadata for {ident}")
+
+    def register(self, persona: Persona, existing: dict | None) -> None:
+        if existing is not None:
+            self.update_contract(persona, existing)
+        with tempfile.TemporaryDirectory(prefix="harness-persona-") as directory:
+            path = Path(directory) / "spec.json"
+            path.write_bytes(json_bytes(persona.spec))
+            self.request("register", str(path), "--variant", persona.variant)
+        self.request("variant", "activate", persona.id, persona.variant)
+
+    def update_contract(self, persona: Persona, existing: dict) -> None:
+        """Larva registers variants only against an identical base contract."""
+        spec = persona.spec
+        old_caps = _mapping(existing.get("capabilities"), f"{persona.id} capabilities")
+        if existing.get("spec_version") != spec["spec_version"] or old_caps.keys() - spec["capabilities"].keys():
+            raise RuntimeError(f"Cannot migrate {persona.id}: unsupported registry contract; no variants removed")
+        changes = {key: spec[key] for key in ("description", "can_spawn") if existing.get(key) != spec[key]}
+        changes.update({f"capabilities.{key}": value for key, value in spec["capabilities"].items()
+                        if old_caps.get(key) != value})
+        if changes:
+            args = []
+            for key, value in changes.items():
+                args.extend(("--set", f"{key}={str(value).lower() if isinstance(value, bool) else value}"))
+            self.request("update", persona.id, *args)
+
+    def retired(self, config: Configuration) -> list[str]:
+        registered = self.indexed("list")
+        return sorted((KNOWN_RETIRED_HARNESS_IDS & registered.keys()) - config.tools["personas"].keys())
+
+    def sync(self, config: Configuration, *, prune: bool) -> None:
+        existing = self.indexed("export", "--all")
+        for ident, persona in config.active.items():
+            self.register(persona, existing.get(ident))
+            if prune:
+                active, variants = self.variants(ident)
+                if active != persona.variant:
+                    raise RuntimeError(f"Larva did not activate {ident}/{persona.variant}")
+                for variant in sorted(set(variants) - {active}):
+                    self.request("variant", "delete", ident, variant)
+        if prune:
+            for ident in self.retired(config):
+                self.request("delete", ident)
+            self.check(config)
+
+    def check(self, config: Configuration) -> None:
+        issues = [f"retired persona: {ident}" for ident in self.retired(config)]
+        specs = self.indexed("export", "--all")
+        for ident, persona in config.active.items():
+            actual = specs.get(ident)
+            if actual is None:
+                issues.append(f"missing persona: {ident}")
+                continue
+            for key, expected in persona.spec.items():
+                if actual.get(key) != expected:
+                    issues.append(f"{ident}: {key} differs")
+            active, variants = self.variants(ident)
+            if active != persona.variant or variants != [persona.variant]:
+                issues.append(f"{ident}: registry variants differ")
+        if issues:
+            raise RuntimeError("Larva registry drift:\n" + "\n".join(issues))
+
+
+# The standalone installed admission adapter also enforces this retirement list.
+KNOWN_RETIRED_HARNESS_IDS = frozenset({
+    "docs-editor", "spec-verifier", "project-guide", "conflict-resolver",
+    "jira-complexity-scorer", "vectl-demolition-planner", "dc-ops-expert", "turing",
+    "se-expert", "tech-cofounder", "python-engineer", "rust-engineer",
+    "node-typescript-engineer", "golang-developer", "ios-developer", "python-senior",
+    "rust-senior", "spec-readiness-auditor", "homeassistant-expert", "resolution-arbiter",
+    "vernier-drift-reviewer", "vernier-stall-reviewer",
+})
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_overlay_flags(parser)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="check registry parity without changing it")
+    mode.add_argument("--prune", action="store_true", help="prune retired harness IDs and inactive harness variants")
+    mode.add_argument("--write-policies", type=Path, metavar="DIR")
+    mode.add_argument("--check-policies", type=Path, metavar="DIR")
+    args = parser.parse_args()
+    try:
+        overlay = resolve_overlay(ROOT, args.overlay, args.no_overlay)
+        config = load_configuration(ROOT, overlay)
+        policy_dir = args.write_policies or args.check_policies
+        if policy_dir is not None:
+            render_policies(config, policy_dir, check=args.check_policies is not None)
+            print(f"Policies: {len(config.active)} active personas")
+            return
+        registry = Registry(_larva_command())
+        if args.check:
+            registry.check(config)
+        else:
+            render_policies(config, ROOT / ".build/pi/larva")
+            registry.sync(config, prune=args.prune)
+        print(f"Larva registry: {len(config.active)} active personas")
+    except (OSError, RuntimeError, ValueError, yaml.YAMLError) as exc:
+        parser.exit(1, f"{exc}\n")
+
+
+if __name__ == "__main__":
+    main()
