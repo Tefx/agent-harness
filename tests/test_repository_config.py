@@ -190,9 +190,14 @@ def test_bounded_entropy_prompt_caps_and_dse_conservation_contracts() -> None:
     assert len(global_text.encode()) <= 34000
     assert "## 1. Four Engineering Conservation Laws (Grounding · Economy · Closure[DSE] · Boundary)" in global_text
     assert "## 2. Scope, Authority, Threat Model, and Design Objections" in global_text
+    assert r"\partial \mathcal{S}_{\text{local-coop}}" in global_text
 
     cas_path = ROOT / "skills" / "contract-and-simplicity" / "SKILL.md"
-    assert len(cas_path.read_text().encode()) <= 24000
+    cas_text = cas_path.read_text()
+    assert len(cas_text.encode()) <= 24000
+    assert "Stage 0" in cas_text
+    assert "Bucket 3" in cas_text
+    assert "DEFER_LOW_ROI" in cas_text
 
     assert (ROOT / "skills" / "dse-closure" / "SKILL.md").is_file()
     assert (ROOT / "skills" / "harness-rsi" / "SKILL.md").is_file()
