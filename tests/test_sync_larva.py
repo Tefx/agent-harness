@@ -284,8 +284,8 @@ def test_tool_policy_invar_write_deny_and_nunc_memory_retention() -> None:
     invar_write_deny = module.pi_runtime_policy({"deny": ["invar_invar_doc_replace"]})
     assert set(module.INVAR_WRITE_TOOLS) <= set(invar_write_deny["deny"])
 
-    non_write_deny = module.pi_runtime_policy({"deny": ["vectl_vectl_claim"]})
-    assert non_write_deny == {"deny": ["mcp__vectl__vectl_claim"]}
+    non_write_deny = module.pi_runtime_policy({"deny": ["vectl_vectl_claim", "tela_homeassistant"]})
+    assert non_write_deny == {"deny": ["mcp__vectl__vectl_claim", "tela_homeassistant"]}
 
     assert module._capabilities({"allow": ["read", "grep"]}) == {
         "filesystem": "read_only",
@@ -528,3 +528,46 @@ def test_larva_command_resolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     local_bin.unlink()
     monkeypatch.setattr(module.shutil, "which", lambda _name: None)
     assert module._larva_command() == ["uvx", "--from", "larva>=0.8.12", "larva"]
+
+
+def test_scalar_entries_normalize_before_overlay_merge_and_admit_direct_model_id(
+    tmp_path: Path,
+) -> None:
+    repo = _write_fixture_repo(
+        tmp_path / "repo",
+        agents_yaml=(
+            "thinking: medium\n"
+            "agents:\n"
+            "  scalar-base: fast\n"
+            "  mapped-base:\n"
+            "    model: fast\n"
+            "    thinking: high\n"
+            "  direct-scalar: provider/direct-scalar\n"
+        ),
+        personas={
+            "scalar-base.md": (
+                "---\ndescription: Scalar base.\ncan_spawn: false\ntools:\n  allow: [read]\n---\nScalar.\n"
+            ),
+            "mapped-base.md": (
+                "---\ndescription: Mapped base.\ncan_spawn: false\ntools:\n  allow: [read]\n---\nMapped.\n"
+            ),
+            "direct-scalar.md": (
+                "---\ndescription: Direct scalar.\ncan_spawn: false\ntools:\n  allow: [read]\n---\nDirect.\n"
+            ),
+        },
+    )
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    (overlay / "agents.overlay.yaml").write_text(
+        "agents:\n"
+        "  scalar-base:\n"
+        "    thinking: low\n"
+        "  mapped-base: openrouter/anthropic/claude-sonnet-4\n"
+    )
+
+    config = module.load_configuration(repo, overlay)
+    assert config.active["scalar-base"].spec["model"] == "provider/fast"
+    assert config.thinking["personas"]["scalar-base"] == "low"
+    assert config.active["mapped-base"].spec["model"] == "openrouter/anthropic/claude-sonnet-4"
+    assert config.thinking["personas"]["mapped-base"] == "high"
+    assert config.active["direct-scalar"].spec["model"] == "provider/direct-scalar"

@@ -89,7 +89,7 @@ Prompt instructions should never be used to simulate an access-control list or a
 
 ## 4. Context Hygiene & Empirical Evolution
 
-> **Components**: `pi-nunc`, `pi/larva/compaction.json`, `pi/extensions/sticky-reader/`, `pi/extensions/conversation-md-export/`, `pi/extensions/reminder.ts`, `skills/harness-rsi/`
+> **Components**: `pi-nunc`, `pi/larva/compaction.json`, `pi/extensions/reminder.ts`, `skills/harness-rsi/`
 
 Context windows degrade long before they hit their nominal token ceiling. The harness treats context attention as a scarce resource:
 
@@ -106,5 +106,5 @@ Context windows degrade long before they hit their nominal token ceiling. The ha
 Roles and model slots sit at the outer layer as **adaptable carriers** for the mechanisms above:
 
 - **21 Minimal-Complete Roles by Stance**: Rather than mirroring corporate job titles, roles partition work by cognitive stance, spawn authority, and write permissions—separating **Framing & Design** (`software-architect`, `uiux-designer`, `archimedes`), **Graph Control & Meta** (`vectl-planner`, `vectl-orchestrator`, `forgemaster`, `general`), **Implementation & Escalation** (`executor`, domain engineers, `senior-engineer`, `principal-engineer`), and **Independent Critique** (`pathway-auditor`, `structural-auditor`, `uiux-auditor`, `doc-reviewer`, `integration-verifier`, `blind-tester`, `gate-reviewer`).
-- **6 Semantic Capability Slots**: `agents.yaml` never hardcodes vendor model strings. Every role binds to a capability slot in `models.yaml` (`frontier`, `coder`, `auditor_deep`, `auditor_graph`, `architect_design`, `fast`), while `pi/larva/model-map*.json` handles provider transport remapping. Replacing an entire model generation takes six lines in one file.
+- **6 Semantic Capability Slots**: The public `agents.yaml` binds its roles to capability slots in `models.yaml`; an assignment can also specify a direct provider/model ID (`frontier`, `coder`, `auditor_deep`, `auditor_graph`, `architect_design`, `fast`), while `pi/larva/model-map*.json` handles provider transport remapping. Replacing an entire model generation takes six lines in one file.
 - **State-Preserving Build & Reconciliation**: `scripts/build.py` and `./install.sh` compile declarative configs into `.build/` and deploy them via same-directory atomic replacement, preserving host-local state, keeping unchanged admission script inodes stable, and tracking managed links in `.harness-managed.json` so third-party user skills and MCP servers remain untouched.

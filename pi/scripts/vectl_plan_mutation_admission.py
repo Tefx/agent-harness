@@ -105,9 +105,16 @@ def _steps_by_id(
     return result
 
 
-def _immutable_step_snapshot(step: dict[str, Any]) -> dict[str, Any]:
-    """Return immutable terminal or rejected history without phase context."""
-    return dict(step)
+def _snapshot(record: dict[str, Any]) -> dict[str, Any]:
+    # Normalize record defaults, not nested evidence or arbitrary metadata.
+    return {key: value for key, value in record.items() if value is not None and value != [] and value != {}}
+
+
+def _phase_snapshot(phase: dict[str, Any]) -> dict[str, Any]:
+    result = _snapshot(phase)
+    if "steps" in result:
+        result["steps"] = [_snapshot(step) for step in phase["steps"]]
+    return result
 
 
 def _has_rejection_audit(step: dict[str, Any]) -> bool:
@@ -177,11 +184,13 @@ def _validate_candidate(base: dict[str, Any], candidate: dict[str, Any]) -> None
     reasons: list[str] = []
 
     for phase_id, base_phase in base_phases.items():
-        if (
-            base_phase.get("status") == "done"
-            and candidate_phases.get(phase_id) != base_phase
-        ):
-            reasons.append(f"completed phase definition is immutable: {phase_id}")
+        if base_phase.get("status") == "done":
+            candidate_phase = candidate_phases.get(phase_id)
+            if (
+                candidate_phase is None
+                or _phase_snapshot(candidate_phase) != _phase_snapshot(base_phase)
+            ):
+                reasons.append(f"completed phase definition is immutable: {phase_id}")
 
     for step_id, (base_phase_id, base_step) in base_steps.items():
         candidate_record = candidate_steps.get(step_id)
@@ -194,8 +203,7 @@ def _validate_candidate(base: dict[str, Any], candidate: dict[str, Any]) -> None
             if (
                 candidate_step is None
                 or candidate_phase_id != base_phase_id
-                or _immutable_step_snapshot(candidate_step)
-                != _immutable_step_snapshot(base_step)
+                or _snapshot(candidate_step) != _snapshot(base_step)
             ):
                 reasons.append(
                     "terminal step definition, phase ownership, lifecycle, or evidence is immutable: "

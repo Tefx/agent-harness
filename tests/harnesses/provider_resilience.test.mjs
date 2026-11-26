@@ -854,3 +854,110 @@ test("google-vertex strips hallucinated non-existent subagent-output-artifacts r
     true,
   );
 });
+
+test("marker-free dedup requires exact whole-block equality", () => {
+  const sharedPrefix =
+    "Summary of module A verification: all 14 unit tests passed cleanly in isolated runner with zero warnings";
+  for (const finding of ["First pass.", "Wait for the lock before writing. Let's check the result."]) {
+    const nearDuplicate = `${sharedPrefix}. ${finding}\n${sharedPrefix}. Second pass.`;
+    assert.deepEqual(mod.collapseGeminiDuplicatedText(nearDuplicate), { changed: false, text: nearDuplicate });
+  }
+
+  const exactBlock = `${sharedPrefix} and full coverage.`;
+  const exactDuplicate = `${exactBlock}\n\n${exactBlock}`;
+  const exactRes = mod.collapseGeminiDuplicatedText(exactDuplicate);
+  assert.equal(exactRes.changed, true);
+  assert.equal(exactRes.text, exactBlock);
+});
+
+test("Pi's intermediate agent_end preserves the retry budget and downgrade until settlement", async () => {
+  const { emit, state } = setupExtension();
+  state.thinkingLevel = "high";
+  const message = { role: "assistant", provider: "google-vertex", stopReason: "length", content: [] };
+  const first = await emit("message_end", { message });
+  assert.match(first.message.errorMessage, /attempt 1\//);
+  await emit("agent_end", { messages: [first.message] });
+  assert.equal(state.thinkingLevel, "medium");
+  const second = await emit("message_end", { message });
+  assert.match(second.message.errorMessage, /attempt 2\//);
+  assert.equal(state.thinkingLevel, "low");
+  await emit("agent_end", { messages: [second.message] });
+  await emit("agent_settled", { aborted: false });
+  assert.equal(state.thinkingLevel, "high");
+  await emit("session_shutdown", {});
+});
+
+test("run-scoped Gemini length downgrade restores original thinking level on abort, terminal error, agent_end, session_shutdown iff still at extension-set level", async () => {
+  const emptyLengthMsg = {
+    role: "assistant",
+    provider: "google-vertex",
+    stopReason: "length",
+    content: [{ type: "thinking", thinking: "thought" }],
+  };
+
+  // 1. Restore on abort (stopReason: "aborted")
+  {
+    const { emit, state } = setupExtension();
+    state.thinkingLevel = "high";
+    await emit("message_end", { message: { ...emptyLengthMsg } });
+    assert.equal(state.thinkingLevel, "medium");
+    await emit("message_end", { message: { role: "assistant", provider: "google-vertex", stopReason: "aborted", content: [] } });
+    assert.equal(state.thinkingLevel, "high");
+  }
+
+  // 2. Restore on terminal error (non-retryable error)
+  {
+    const { emit, state } = setupExtension();
+    state.thinkingLevel = "high";
+    await emit("message_end", { message: { ...emptyLengthMsg } });
+    assert.equal(state.thinkingLevel, "medium");
+    await emit("message_end", {
+      message: {
+        role: "assistant",
+        provider: "google-vertex",
+        stopReason: "error",
+        errorMessage: "400 Bad Request: invalid argument",
+        content: [],
+      },
+    });
+    assert.equal(state.thinkingLevel, "high");
+  }
+
+  // 3. Restore on agent_end
+  {
+    const { emit, state } = setupExtension();
+    state.thinkingLevel = "high";
+    await emit("message_end", { message: { ...emptyLengthMsg } });
+    assert.equal(state.thinkingLevel, "medium");
+    await emit("agent_end", { messages: [] });
+    assert.equal(state.thinkingLevel, "high");
+  }
+
+  // 4. Restore on session_shutdown
+  {
+    const { emit, state } = setupExtension();
+    state.thinkingLevel = "high";
+    await emit("message_end", { message: { ...emptyLengthMsg } });
+    assert.equal(state.thinkingLevel, "medium");
+    await emit("session_shutdown", { reason: "quit" });
+    assert.equal(state.thinkingLevel, "high");
+  }
+
+  // 5. Do NOT overwrite if thinking level was changed away from extension-set level
+  for (const trigger of [
+    async (emit) => emit("message_end", { message: { role: "assistant", provider: "google-vertex", stopReason: "aborted", content: [] } }),
+    async (emit) => emit("message_end", { message: { role: "assistant", provider: "google-vertex", stopReason: "error", errorMessage: "400 Bad Request", content: [] } }),
+    async (emit) => emit("agent_end", { messages: [] }),
+    async (emit) => emit("session_shutdown", { reason: "quit" }),
+  ]) {
+    const { emit, state } = setupExtension();
+    state.thinkingLevel = "high";
+    await emit("message_end", { message: { ...emptyLengthMsg } });
+    assert.equal(state.thinkingLevel, "medium");
+    state.thinkingLevel = "xhigh";
+    await emit("message_end", { message: { ...emptyLengthMsg } });
+    assert.equal(state.thinkingLevel, "xhigh");
+    await trigger(emit);
+    assert.equal(state.thinkingLevel, "xhigh");
+  }
+});

@@ -506,12 +506,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             report = _read_json(args.input, "report")
             schema_version = report.get("schema_version") if _is_record(report) else None
-            if args.binding:
+            if args.binding is not None:
                 binding = _read_json(args.binding, "binding")
             kind, errors = validate_report(report, args.kind)
-            if not errors and binding is not None:
+            if not errors and args.binding is not None:
                 errors.extend(_validate_binding(report, kind, binding))
-                binding_checked = True
+                binding_checked = not errors
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         kind, errors = args.kind if args.kind != "auto" else "unknown", [str(exc)]
     except Exception as exc:  # Preserve the machine protocol at the executable boundary.

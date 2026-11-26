@@ -8,9 +8,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
-
-
 def put(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data))
@@ -35,15 +32,17 @@ def test_overlay_install_then_public_reconciles_only_managed_assets(isolated_har
                                                "theme": {"_delete": True}, "defaultProvider": "example"})
     (overlay / "AGENTS.local.md").write_text("\nLocal guidance.\n")
     put(overlay / "mcp/servers.overlay.json", {"mcpServers": {
-        "gateway": {"command": "gateway", "args": ["--config", "${OVERLAY_DIR}/mcp/tela.yaml"],
+        "gateway": {"command": "gateway", "args": ["--config", "${PI_DIR}/gateway.yaml"],
                     "env": {"PREFIX": "${HOME}/prefix", "TOKEN": "${FIXTURE_TOKEN}"},
                     "toolExposure": {"read_*": "direct"}},
         "vectl": {"env": {"VECTL_PLAN_ADMISSION_TIMEOUT_SECONDS": "99", "CUSTOM": "preserved"}},
     }})
-    (overlay / "mcp/tela.yaml").write_text('servers: [{args: ["${OVERLAY_DIR}/mcp/shim.mjs"]}]\n')
+    hook = overlay / "scripts/post_install.py"
+    hook.parent.mkdir()
+    hook.write_text('from pathlib import Path\nimport sys\n'
+                    'with (Path.home() / "hook-runs").open("a") as receipt:\n'
+                    '    receipt.write(sys.argv[1] + "\\n")\n')
     put(overlay / "pi/trust.seed.json", {"~/projects": True, "~/new-project": True})
-    put(overlay / "pi/remote/config.json", {"relay": "example"})
-    put(overlay / "pi/rex/layout.json", {"layout": "example"})
     for parent, file in (("skills/private-skill", "SKILL.md"), ("pi/extensions", "private.ts")):
         path = overlay / parent / file
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -81,8 +80,7 @@ def test_overlay_install_then_public_reconciles_only_managed_assets(isolated_har
     for target in (build, pi):
         for name in ("AGENTS.md", "models.json"):
             assert stat.S_IMODE((target / name).stat().st_mode) == 0o644
-        for name in ("mcp.json", "tela.yaml"):
-            assert stat.S_IMODE((target / name).stat().st_mode) == 0o600
+        assert stat.S_IMODE((target / "mcp.json").stat().st_mode) == 0o600
     assert stat.S_IMODE((build / "settings.base.merged.json").stat().st_mode) == 0o600
     for name in ("settings.json", "trust.json", "mcp-onboarding.json", ".harness-managed.json"):
         assert stat.S_IMODE((pi / name).stat().st_mode) == 0o600
@@ -100,10 +98,9 @@ def test_overlay_install_then_public_reconciles_only_managed_assets(isolated_har
     assert get(pi / "trust.json") == {str(home / "projects"): False, str(home / "new-project"): True, "/custom": True}
     servers = get(pi / "mcp.json")["mcpServers"]
     assert set(servers) == {"local", "old-custom", "gateway", "vectl"}
-    assert servers["gateway"]["args"][-1] == str(pi / "tela.yaml")
+    assert servers["gateway"]["args"][-1] == str(pi / "gateway.yaml")
     assert servers["gateway"]["env"] == {"PREFIX": str(home / "prefix"), "TOKEN": "fixture-secret"}
     assert get(build / "mcp.json")["mcpServers"]["gateway"]["env"]["TOKEN"] == "${FIXTURE_TOKEN}"
-    assert yaml.safe_load((pi / "tela.yaml").read_text())["servers"][0]["args"] == [str(overlay / "mcp/shim.mjs")]
     assert not adapter.is_symlink() and old_adapter.read_bytes() == b"legacy content"
     vectl_env = servers["vectl"]["env"]
     assert vectl_env["CUSTOM"] == "preserved"
@@ -112,17 +109,15 @@ def test_overlay_install_then_public_reconciles_only_managed_assets(isolated_har
     assert vectl_env["VECTL_PLAN_ADMISSION_TIMEOUT_SECONDS"] == "30"
     inode = adapter.stat().st_ino
     assert (pi / "extensions/private.ts").is_symlink()
-    assert (home / ".config/rex/layout.json").is_symlink()
-    assert (home / ".pi/remote/config.json").is_symlink()
+    assert (home / "hook-runs").read_text().splitlines() == [str(pi)]
     assert not (skills / "legacy-link").is_symlink()
 
     run(root, {**env, "HARNESS_OVERLAY_DIR": str(overlay)}, "build.py", "--no-overlay", "--install")
     assert adapter.stat().st_ino == inode
     assert set(get(pi / "mcp.json")["mcpServers"]) == {"local", "old-custom", "vectl"}
-    assert "defaultProvider" not in get(pi / "settings.json") and not (pi / "tela.yaml").exists()
+    assert "defaultProvider" not in get(pi / "settings.json")
     assert not (pi / "extensions/private.ts").is_symlink()
-    assert not (home / ".config/rex/layout.json").is_symlink()
-    assert not (home / ".pi/remote/config.json").is_symlink()
+    assert (home / "hook-runs").read_text().splitlines() == [str(pi)]
     assert (skills / "third-party").is_symlink() and (skills / "file-owned-by-user").is_file()
 
 
@@ -131,20 +126,15 @@ def test_overlay_legacy_names_apply_only_without_a_manifest(isolated_harness) ->
     overlay = root / "private"
     put(overlay / "pi/legacy-managed.json", {
         "skills": ["old-skill"], "extensions": ["old.ts"],
-        "rex": ["layout.json", "custom.json"], "remote": ["config.json"],
         "mcp_servers": ["old-server"],
     })
     legacy = home / "dotfiles/old-harness"
     old_links = {
         pi / "skills/old-skill": legacy / "skills/old-skill",
         pi / "extensions/old.ts": legacy / "pi/extensions/old.ts",
-        home / ".config/rex/layout.json": legacy / "pi/rex/layout.json",
-        home / ".pi/remote/config.json": legacy / "pi/remote/config.json",
     }
-    foreign = home / ".config/rex/custom.json"
     core_link = pi / "skills/harness-rsi"
-    for link, target in {**old_links, foreign: legacy / "rex/custom.json",
-                         core_link: legacy / "skills/harness-rsi"}.items():
+    for link, target in {**old_links, core_link: legacy / "skills/harness-rsi"}.items():
         link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to(target)
     mcp = pi / "mcp.json"
@@ -161,15 +151,54 @@ def test_overlay_legacy_names_apply_only_without_a_manifest(isolated_harness) ->
     assert "old-server" in get(mcp)["mcpServers"]
 
     manifest.unlink()
-    put(overlay / "pi/rex/layout.json", {})
-    put(overlay / "pi/remote/config.json", {})
     run(root, env, "build.py", "--overlay", str(overlay), "--install")
     assert not (pi / "skills/old-skill").is_symlink()
     assert not (pi / "extensions/old.ts").is_symlink()
-    assert (home / ".config/rex/layout.json").readlink() == overlay / "pi/rex/layout.json"
-    assert (home / ".pi/remote/config.json").readlink() == overlay / "pi/remote/config.json"
-    assert foreign.readlink() == legacy / "rex/custom.json"
     assert set(get(mcp)["mcpServers"]) == {"vectl"}
+
+
+def test_public_install_does_not_reconcile_private_host_assets(isolated_harness) -> None:
+    root, home, pi, env = isolated_harness
+    rex, remote = home / ".config/rex", home / ".pi/remote"
+    run(root, env, "build.py", "--no-overlay", "--install")
+    assert not rex.exists() and not remote.exists()
+    locations = {rex / "layout.json": root / "private/pi/rex/layout.json",
+                 remote / "config.json": root / "private/pi/remote/config.json"}
+    for link, target in locations.items():
+        link.parent.mkdir(parents=True)
+        link.symlink_to(target)
+    config = pi / "tela.yaml"
+    config.write_text("servers: {}\n")
+    manifest = pi / ".harness-managed.json"
+    put(manifest, {**get(manifest), "rex": {"layout.json": str(locations[rex / "layout.json"])},
+                   "remote": {"config.json": str(locations[remote / "config.json"])},
+                   "tela_sha256": hashlib.sha256(config.read_bytes()).hexdigest()})
+
+    run(root, env, "build.py", "--no-overlay", "--install")
+    assert not (pi / "cache/latex-render-deps").exists()
+    assert config.read_text() == "servers: {}\n"
+    assert all(link.readlink() == target for link, target in locations.items())
+
+
+def test_manifest_preserves_in_repo_user_symlinks_and_cleans_exact_stale_links(isolated_harness) -> None:
+    root, _, pi, env = isolated_harness
+    overlay = root / "private"
+    sources = overlay / "pi/extensions"
+    sources.mkdir(parents=True)
+    stale = sources / "remove.ts"
+    stale.write_text("overlay source")
+    run(root, env, "build.py", "--overlay", str(overlay), "--install")
+    installed = pi / "extensions"
+    active = installed / "reminder.ts"
+    user_target = root / "pi/profile/settings.base.json"
+    active.unlink()
+    active.symlink_to(user_target)
+    (installed / "extra.ts").symlink_to(user_target)
+
+    run(root, env, "build.py", "--no-overlay", "--install")
+    assert active.readlink() == (installed / "extra.ts").readlink() == user_target
+    assert not (installed / stale.name).is_symlink()
+    assert active.name not in get(pi / ".harness-managed.json")["extensions"]
 
 
 def test_resolution_fails_closed_before_output(isolated_harness) -> None:
@@ -181,7 +210,7 @@ def test_resolution_fails_closed_before_output(isolated_harness) -> None:
     assert not (root / ".build").exists() and not (home / "out").exists()
     (root / "private/.git").mkdir(parents=True)
     run(root, env, "build.py")
-    assert not (root / ".build/pi/tela.yaml").exists()
+    assert (root / ".build/pi/AGENTS.md").read_bytes() == (root / "pi/AGENTS.md").read_bytes()
     (root / "private/AGENTS.local.md").write_text("Detected overlay\n")
     run(root, env, "build.py")
     assert (root / ".build/pi/AGENTS.md").read_text().endswith("Detected overlay\n")

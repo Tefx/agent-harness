@@ -46,9 +46,6 @@ def _assert_link(link: Path, target: Path) -> None:
 def test_installed_pi_rendered_files(expected: Path) -> None:
     for name in ("AGENTS.md", "models.json"):
         assert _regular(PI_DIR / name).read_bytes() == (expected / name).read_bytes(), name
-    if (expected / "tela.yaml").is_file():
-        if _regular(PI_DIR / "tela.yaml").read_bytes() != (expected / "tela.yaml").read_bytes():
-            pytest.fail("Rendered gateway config is stale", pytrace=False)
 
 
 def test_native_mcp_matches_managed_servers(expected: Path) -> None:
@@ -137,13 +134,3 @@ def test_managed_assets_are_symlinks_to_current_sources(overlay: Path | None) ->
                     assert entry.exists(), f"Dangling symlink: {entry}"
                     if any(entry.resolve().is_relative_to(root / relative) for root in roots):
                         assert entry.name in desired, f"Stale managed link: {entry}"
-
-
-def test_codex_has_no_legacy_harness_links_or_mcp_block() -> None:
-    codex = HOME / ".codex"
-    for name in ("AGENTS.md", "instructions.md"):
-        path = codex / name
-        assert not (path.is_symlink() and path.resolve().is_relative_to(ROOT)), path
-    config = codex / "config.toml"
-    if config.is_file():
-        assert "# --- START GENERATED CODEX MCP ---" not in config.read_text()

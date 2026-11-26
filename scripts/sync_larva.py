@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,13 @@ from typing import Any
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from pi.scripts.vectl_plan_mutation_admission import (
+    _RETIRED_PERSONAS as KNOWN_RETIRED_HARNESS_IDS,
+)
+
 PERSONA_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]*(?:/[a-zA-Z0-9][a-zA-Z0-9._:+@-]*)+")
 THINKING_LEVELS = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -97,12 +105,28 @@ def _mapping(value: Any, label: str) -> dict:
     return value
 
 
+def _normalize_agent_entries(mapping: dict) -> dict:
+    agents = mapping.get("agents")
+    if not isinstance(agents, dict):
+        return mapping
+    normalized = {
+        key: ({"model": value} if isinstance(value, str) else value)
+        for key, value in agents.items()
+    }
+    return {**mapping, "agents": normalized}
+
+
 def _merged_yaml(root: Path, overlay: Path | None, name: str) -> dict:
     source = root / f"{name}.yaml"
     base = _mapping(yaml.safe_load(source.read_text()), str(source))
+    if name == "agents":
+        base = _normalize_agent_entries(base)
     extra = overlay / f"{name}.overlay.yaml" if overlay else None
     if extra is not None and extra.exists():
-        return merge_mappings(base, _mapping(yaml.safe_load(extra.read_text()), str(extra)))
+        overlay_data = _mapping(yaml.safe_load(extra.read_text()), str(extra))
+        if name == "agents":
+            overlay_data = _normalize_agent_entries(overlay_data)
+        return merge_mappings(base, overlay_data)
     return base
 
 
@@ -139,7 +163,7 @@ def pi_runtime_policy(policy: dict[str, list[str]]) -> dict[str, list[str]]:
         ]))}
     deny = [name for name in policy["deny"] if name not in NUNC_MEMORY_TOOLS]
     for i, name in enumerate(deny):
-        for prefix in ("invar", "vectl", "tela"):
+        for prefix in ("invar", "vectl"):
             if name.startswith(prefix + "_"):
                 deny[i] = f"mcp__{prefix}__{name[len(prefix) + 1:]}"
                 break
@@ -192,9 +216,15 @@ def load_configuration(root: Path, overlay: Path | None) -> Configuration:
     tools: dict[str, dict[str, list[str]]] = {}
     for persona_id, entry in agents.items():
         ident = _identifier(persona_id, "persona ID")
-        config = {"model": entry} if isinstance(entry, str) else _mapping(entry, ident)
+        config = _mapping(entry, ident)
         slot = config.get("model", "default")
-        if not isinstance(slot, str) or slot not in models:
+        if not isinstance(slot, str):
+            raise ValueError(f"Unknown model slot for {ident}: {slot!r}")
+        if slot in models:
+            model_id = models[slot]
+        elif MODEL_ID.fullmatch(slot):
+            model_id = slot
+        else:
             raise ValueError(f"Unknown model slot for {ident}: {slot!r}")
         variant = _identifier(config.get("variant", "default"), "variant")
         name = ident if variant == "default" else f"{ident}.{variant}"
@@ -210,7 +240,7 @@ def load_configuration(root: Path, overlay: Path | None) -> Configuration:
         policy = _tool_policy(frontmatter.get("tools"), name)
         active[ident] = Persona(ident, variant, {
             "id": ident, "prompt": remainder.strip(), "description": description.strip(),
-            "model": models[slot], "spec_version": "0.1.0",
+            "model": model_id, "spec_version": "0.1.0",
             "capabilities": _capabilities(policy), "can_spawn": spawn,
         })
         thinking[ident] = _level(config.get("thinking", default), ident)
@@ -364,17 +394,6 @@ class Registry:
                 issues.append(f"{ident}: registry variants differ")
         if issues:
             raise RuntimeError("Larva registry drift:\n" + "\n".join(issues))
-
-
-# The standalone installed admission adapter also enforces this retirement list.
-KNOWN_RETIRED_HARNESS_IDS = frozenset({
-    "docs-editor", "spec-verifier", "project-guide", "conflict-resolver",
-    "jira-complexity-scorer", "vectl-demolition-planner", "dc-ops-expert", "turing",
-    "se-expert", "tech-cofounder", "python-engineer", "rust-engineer",
-    "node-typescript-engineer", "golang-developer", "ios-developer", "python-senior",
-    "rust-senior", "spec-readiness-auditor", "homeassistant-expert", "resolution-arbiter",
-    "vernier-drift-reviewer", "vernier-stall-reviewer",
-})
 
 
 def main() -> None:

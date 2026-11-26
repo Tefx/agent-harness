@@ -32,11 +32,10 @@ ADAPTER = "vectl_plan_mutation_admission.py"
 LARVA_CONFIGS = ("compaction", "subagent-runtime", "model-map", "model-map.openrouter")
 LEGACY_MANAGED = {
     "skills": ["contract-and-simplicity", "dse-closure", "harness-rsi", "plan-retro-audit"],
-    "extensions": ["conversation-md-export", "latex-render", "provider-resilience", "reminder.ts",
-                   "required-skill-router", "sticky-reader"],
+    "extensions": ["conversation-md-export", "provider-resilience", "reminder.ts", "required-skill-router"],
     "mcp_servers": ["vectl", "invar"],
 }
-TEMPLATE_VAR = re.compile(r"\$\{(HOME|OVERLAY_DIR)\}")
+TEMPLATE_VAR = re.compile(r"\$\{(HOME|OVERLAY_DIR|PI_DIR)\}")
 ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 NPM_PACKAGE = re.compile(r"npm:((?:@[A-Za-z0-9._-]+/)?[A-Za-z0-9][A-Za-z0-9._-]*)(?:@(.+))?")
 SEMVER = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:-[\w.-]+)?(?:\+[\w.-]+)?", re.ASCII)
@@ -90,9 +89,9 @@ def _package_paths(config: dict, home: Path) -> dict:
     return {**config, "packages": result}
 
 
-def _expand_paths(value: Any, home: Path, overlay: Path | None) -> Any:
+def _expand_paths(value: Any, home: Path, overlay: Path | None, pi_dir: Path) -> Any:
     if isinstance(value, str):
-        tokens = {"HOME": str(home), "OVERLAY_DIR": str(overlay) if overlay else None}
+        tokens = {"HOME": str(home), "OVERLAY_DIR": str(overlay) if overlay else None, "PI_DIR": str(pi_dir)}
 
         def substitute(match: re.Match[str]) -> str:
             replacement = tokens[match[1]]
@@ -102,9 +101,9 @@ def _expand_paths(value: Any, home: Path, overlay: Path | None) -> Any:
 
         return TEMPLATE_VAR.sub(substitute, value)
     if isinstance(value, list):
-        return [_expand_paths(item, home, overlay) for item in value]
+        return [_expand_paths(item, home, overlay, pi_dir) for item in value]
     if isinstance(value, dict):
-        return {key: _expand_paths(item, home, overlay) for key, item in value.items()}
+        return {key: _expand_paths(item, home, overlay, pi_dir) for key, item in value.items()}
     return value
 
 
@@ -174,29 +173,16 @@ def install_vectl_plan_admission_adapter(adapter: Path, installed: Path, generat
         _atomic_replace_file(installed, content, 0o755)
 
 
-def _build_mcp(root: Path, overlay: Path | None, home: Path, pi_dir: Path) -> tuple[dict, bytes | None]:
+def _build_mcp(root: Path, overlay: Path | None, home: Path, pi_dir: Path) -> dict:
     base = read_json(root / "mcp/servers.json")
     merged = merge_mappings(base, _read_overlay(overlay, "mcp/servers.overlay.json"))
-    servers = _expand_paths(_object(merged.get("mcpServers"), "mcpServers"), home, overlay)
+    servers = _expand_paths(_object(merged.get("mcpServers"), "mcpServers"), home, overlay, pi_dir)
     vectl = _object(servers.get("vectl"), "vectl")
     vectl["env"] = {
         **_object(vectl.get("env", {}), "vectl.env"),
         **_admission_env(_adapter_bytes(root / "pi/scripts" / ADAPTER), pi_dir / "scripts" / ADAPTER),
     }
-    native = convert_mcp_servers_to_pi(servers)
-    rendered_tela = None
-    # Use the deployed config only for servers explicitly referencing the overlay template.
-    if overlay is not None:
-        template = overlay / "mcp/tela.yaml"
-        for server in native.values():
-            args = server.get("args", [])
-            if str(template) not in args:
-                continue
-            if rendered_tela is None:
-                config = _object(yaml.safe_load(template.read_text()), str(template))
-                rendered_tela = yaml.safe_dump(_expand_paths(config, home, overlay), sort_keys=False).encode()
-            server["args"] = [str(pi_dir / "tela.yaml") if arg == str(template) else arg for arg in args]
-    return {**merged, "mcpServers": native}, rendered_tela
+    return {**merged, "mcpServers": convert_mcp_servers_to_pi(servers)}
 
 
 def render(root: Path, overlay: Path | None, home: Path, pi_dir: Path) -> Path:
@@ -216,7 +202,7 @@ def render(root: Path, overlay: Path | None, home: Path, pi_dir: Path) -> Path:
     ), home)
     models = merge_mappings(read_json(pi_source / "profile/models.base.json"),
                             _read_overlay(overlay, "pi/models.overlay.json"), models_by_id=True)
-    mcp, tela = _build_mcp(root, overlay, home, pi_dir)
+    mcp = _build_mcp(root, overlay, home, pi_dir)
     config = load_configuration(root, overlay)
     larva = {}
     for name in LARVA_CONFIGS:
@@ -228,10 +214,6 @@ def render(root: Path, overlay: Path | None, home: Path, pi_dir: Path) -> Path:
     _write_json(output / "settings.base.merged.json", settings)
     _write_json(output / "models.json", models, 0o644)
     _write_json(output / "mcp.json", mcp)
-    if tela is not None:
-        _atomic_replace_file(output / "tela.yaml", tela)
-    else:
-        (output / "tela.yaml").unlink(missing_ok=True)
     for name, value in larva.items():
         _write_json(output / "larva" / f"{name}.json", value, 0o644)
     render_policies(config, output / "larva")
@@ -307,26 +289,21 @@ def _raw_target(link: Path) -> Path:
     return Path(os.path.abspath(link.parent / os.readlink(link)))
 
 
-def _managed_link(link: Path, prior: dict[str, str | None], roots: tuple[Path, ...], home: Path) -> bool:
+def _managed_link(link: Path, prior: dict[str, str | None], roots: tuple[Path, ...], home: Path,
+                  *, first_install: bool) -> bool:
     if not link.is_symlink():
         return False
     target = _raw_target(link)
-    if target.is_relative_to(home / ".agents"):
-        return False
-    if any(target.is_relative_to(root) for root in roots):
-        return True
-    if link.name not in prior:
-        return False
-    recorded = prior[link.name]
-    # First-install legacy names only identify old harness-layout links. Once
-    # installed, record exact targets so user replacements are not claimed.
+    recorded = prior.get(link.name)
     if recorded is not None:
         return str(target) == recorded
-    directory = link.parent.name
-    suffix = (directory, link.name)
-    if directory in {"rex", "remote"}:
-        suffix = ("pi", *suffix)
-    return target.parts[-len(suffix):] == suffix and "dotfiles" in target.parts[:-len(suffix)]
+    if not first_install or target.is_relative_to(home / ".agents"):
+        return False
+    # Legacy heuristics are only for hosts without an ownership manifest.
+    return any(target.is_relative_to(root) for root in roots) or (
+        link.name in prior and target.parts[-2:] == (link.parent.name, link.name)
+        and "dotfiles" in target.parts[:-2]
+    )
 
 
 def _replace_link(link: Path, target: Path) -> None:
@@ -338,7 +315,7 @@ def _replace_link(link: Path, target: Path) -> None:
 
 
 def _reconcile_links(directory: Path, active: dict[str, Path], prior: dict[str, str | None],
-                     roots: tuple[Path, ...], home: Path, *, single: str | None = None,
+                     roots: tuple[Path, ...], home: Path, *, first_install: bool,
                      verbose: bool = False) -> dict[str, str]:
     if not directory.exists() and not active:
         return {}
@@ -350,15 +327,15 @@ def _reconcile_links(directory: Path, active: dict[str, Path], prior: dict[str, 
         link = directory / name
         if link.is_symlink() and _raw_target(link) == target:
             installed.append(name)
-        elif (link.exists() or link.is_symlink()) and not _managed_link(link, prior, roots, home):
+        elif (link.exists() or link.is_symlink()) and not _managed_link(link, prior, roots, home, first_install=first_install):
             print(f"Preserved unmanaged asset: {link}")
         else:
             _replace_link(link, target)
             installed.append(name)
             if verbose:
                 print(f"Linked {link} -> {target}")
-    for link in ([directory / single] if single is not None else directory.iterdir()):
-        if link.name not in active and _managed_link(link, prior, roots, home):
+    for link in directory.iterdir():
+        if link.name not in active and _managed_link(link, prior, roots, home, first_install=first_install):
             link.unlink()
             if verbose:
                 print(f"Removed managed link: {link}")
@@ -422,15 +399,13 @@ def prune_dead_child_runtimes(runtime: Path) -> None:
 
 def install(root: Path, overlay: Path | None, home: Path, pi_dir: Path, output: Path, *, verbose: bool) -> None:
     override = overlay / "pi" if overlay else None
-    rex = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "rex"
     larva = home / ".pi/larva"
-    remote = home / ".pi/remote"
-    paths = {"skills": pi_dir / "skills", "extensions": pi_dir / "extensions", "prompts": pi_dir / "prompts",
-             "rex": rex, "remote": remote}
+    paths = {"skills": pi_dir / "skills", "extensions": pi_dir / "extensions", "prompts": pi_dir / "prompts"}
     for directory in (pi_dir, pi_dir / "scripts", larva, *paths.values()):
         _require_directory_path(directory)
     manifest_path = pi_dir / ".harness-managed.json"
-    if manifest_path.is_file():
+    first_install = not manifest_path.exists() and not manifest_path.is_symlink()
+    if not first_install:
         prior = read_json(manifest_path)
     else:
         legacy_overlay = _read_overlay(overlay, "pi/legacy-managed.json")
@@ -444,9 +419,6 @@ def install(root: Path, overlay: Path | None, home: Path, pi_dir: Path, output: 
         "skills": {**_children(root / "skills"), **_children(overlay / "skills" if overlay else None)},
         "extensions": {**_children(root / "pi/extensions"), **_children(override / "extensions" if override else None)},
         "prompts": {**_children(root / "pi/prompts", "*.md"), **_children(override / "prompts" if override else None, "*.md")},
-        "rex": _children(override / "rex" if override else None),
-        "remote": {"config.json": override / "remote/config.json"}
-        if override is not None and (override / "remote/config.json").is_file() else {},
     }
     pi_dir.mkdir(parents=True, exist_ok=True)
     settings = install_pi_settings(pi_dir, output / "settings.base.merged.json", previous_settings)
@@ -467,19 +439,11 @@ def install(root: Path, overlay: Path | None, home: Path, pi_dir: Path, output: 
     install_vectl_plan_admission_adapter(scripts / ADAPTER, pi_dir / "scripts" / ADAPTER, output / "mcp.json")
     validator = "review_report_validator.py"
     _atomic_replace_file(pi_dir / "scripts" / validator, (scripts / validator).read_bytes(), 0o755)
-    tela = pi_dir / "tela.yaml"
     manifest: dict[str, Any] = {}
-    if (output / tela.name).is_file():
-        content = (output / tela.name).read_bytes()
-        _atomic_replace_file(tela, content)
-        manifest["tela_sha256"] = hashlib.sha256(content).hexdigest()
-    elif (not tela.is_symlink() and tela.is_file() and
-          hashlib.sha256(tela.read_bytes()).hexdigest() == prior.get("tela_sha256")):
-        tela.unlink()
     count = install_pi_mcp_config(pi_dir, output / "mcp.json", previous_mcp)
     for name, directory in paths.items():
         manifest[name] = _reconcile_links(directory, active[name], previous_links[name], roots, home,
-                                          single="config.json" if name == "remote" else None, verbose=verbose)
+                                          first_install=first_install, verbose=verbose)
     manifest["mcp_servers"] = sorted(read_json(output / "mcp.json")["mcpServers"])
     manifest["settings_keys"] = sorted(read_json(output / "settings.base.merged.json"))
     _write_json(manifest_path, manifest)
@@ -492,29 +456,9 @@ def install(root: Path, overlay: Path | None, home: Path, pi_dir: Path, output: 
     if pi and any(npm_package_needs_update(modules, item if isinstance(item, str) else item["source"])
                   for item in settings.get("packages", [])):
         subprocess.run([pi, "update", "--extensions"], check=True)
-    ensure_pi_latex_render_dependencies(pi_dir, run_npm_install=online)
     post_install = overlay / "scripts/post_install.py" if overlay else None
     if post_install is not None and post_install.is_file():
         subprocess.run([sys.executable, str(post_install), str(pi_dir)], check=True)
-
-
-def ensure_pi_latex_render_dependencies(pi_dir: Path, *, run_npm_install: bool = False) -> dict[str, Any]:
-    deps = pi_dir / "cache/latex-render-deps"
-    manifest = deps / "package.json"
-    desired = {"name": "pi-latex-render-deps", "private": True,
-               "dependencies": {"@resvg/resvg-js": "^2.6.2", "mathjax-full": "^3.2.2"}}
-    if not manifest.is_file():
-        _write_json(manifest, desired, 0o644)
-    if all((deps / "node_modules" / name).is_dir() for name in desired["dependencies"]):
-        status = "cached"
-    elif run_npm_install and shutil.which("npm"):
-        _write_json(manifest, desired, 0o644)
-        subprocess.run(["npm", "--prefix", str(deps), "install", "--omit=dev", "--ignore-scripts",
-                        "--no-audit", "--no-fund", "--loglevel=error"], check=True)
-        status = "installed"
-    else:
-        status = "manifest_ready"
-    return {"status": status, "path": str(deps)}
 
 
 def main() -> None:

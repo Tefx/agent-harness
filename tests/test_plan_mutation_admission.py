@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import runpy
 import stat
 import subprocess
 import sys
@@ -368,18 +367,61 @@ def test_rejection_reason_is_counted_and_bounded(tmp_path: Path) -> None:
     assert "truncated=true" in verdict["reason"]
 
 
-def test_retired_ids_match_registry_pruning_scope() -> None:
-    from scripts.sync_larva import KNOWN_RETIRED_HARNESS_IDS
+def test_omitted_and_empty_defaults_canonicalize_without_changing_raw_digest(
+    tmp_path: Path,
+) -> None:
+    base = _plan()
+    candidate = _plan()
+    base["phases"][0]["description"] = None  # type: ignore[index]
+    _completed(base)["refs"] = []
+    _completed(base)["depends_on"] = []
+    _completed(base)["rejection_reason"] = None
+    _completed(candidate)["notes"] = {}
+    candidate["phases"].append({"id": "new", "status": "pending", "steps": [
+        {"id": "new-task", "status": "pending", "agent": "executor"},
+    ]})  # type: ignore[union-attr]
 
-    adapter = runpy.run_path(str(ADAPTER))
-    assert adapter["_RETIRED_PERSONAS"] == KNOWN_RETIRED_HARNESS_IDS
+    result, verdict, candidate_bytes, _, _ = _run_adapter(tmp_path, base, candidate)
+
+    assert result.returncode == 0, result.stderr
+    assert verdict == {
+        "schema_version": "vectl.plan-mutation-admission.v1",
+        "decision": "approve",
+        "candidate_sha256": "sha256:" + hashlib.sha256(candidate_bytes).hexdigest(),
+    }
+
+
+def test_nonempty_terminal_field_cleared_to_empty_default_is_rejected(
+    tmp_path: Path,
+) -> None:
+    base = _plan()
+    candidate = _plan()
+    _completed(base)["refs"] = ["README.md"]
+    _completed(candidate)["refs"] = []
+
+    _, verdict, _, _, _ = _run_adapter(tmp_path, base, candidate)
+
+    assert verdict["decision"] == "reject"
+    assert "history.completed (done)" in verdict["reason"]
+
+
+def test_empty_nested_evidence_is_not_normalized_away(tmp_path: Path) -> None:
+    base = _plan()
+    candidate = _plan()
+    _completed(base)["evidence"] = {"checks": [], "summary": "Verified"}
+    _completed(candidate)["evidence"] = {"summary": "Verified"}
+
+    _, verdict, _, _, _ = _run_adapter(tmp_path, base, candidate)
+
+    assert verdict["decision"] == "reject"
+    assert "history.completed (done)" in verdict["reason"]
 
 
 def test_generated_mcp_tuple_is_complete_and_matches_adapter_bytes(tmp_path: Path) -> None:
     from scripts.build import _build_mcp
 
     pi_dir = tmp_path / "explicit-pi-dir"
-    config, _ = _build_mcp(ROOT, None, tmp_path, pi_dir)
+    config = _build_mcp(ROOT, None, tmp_path, pi_dir)
     env = config["mcpServers"]["vectl"]["env"]
 
     assert set(env) == {

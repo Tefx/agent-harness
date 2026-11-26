@@ -20,7 +20,7 @@ This repository tests durable behavior at its public and safety boundaries. Test
 4. **Runtime extensions and gates**
    - `pi/scripts/vectl_plan_mutation_admission.py` enforces immutable terminal/rejected Plan history and rejects retired `step.agent` assignments;
    - `pi/scripts/review_report_validator.py` enforces `gate.report.v2`, `verifier.report.v2`, and `review.report.binding.v1` contracts;
-   - `pi/extensions/` (including `required-skill-router`, `provider-resilience`, `sticky-reader`, `reminder`, `latex-render`, `conversation-md-export`) keep deterministic acceptance harnesses.
+   - The public Pi extensions (`required-skill-router`, `provider-resilience`, and `reminder.ts`) have deterministic acceptance harnesses.
 5. **Configuration invariants & public hygiene**
    - `models.yaml`, `agents.yaml`, `mcp/servers.json`, `pi/profile/*.base.json`, and `pi/larva/*.json` parse cleanly and satisfy schema invariants;
    - every active agent references a valid model slot/ID and persona variant;

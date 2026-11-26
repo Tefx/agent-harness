@@ -90,7 +90,7 @@ Every role in `agents.yaml` points to one of six semantic slots in `models.yaml`
 agent-harness/
 ├── pi/
 │   ├── AGENTS.md              # Four engineering conservation laws & routing boundaries
-│   ├── extensions/            # Runtime guardrails, resilience, timers, rendering, export
+│   ├── extensions/            # required-skill-router, provider-resilience, reminder.ts
 │   ├── prompts/               # Slash workflows (/arch-design, /cs-review, /dse, ...)
 │   ├── scripts/               # Vectl plan admission guard & report schema validator
 │   ├── larva/                 # Subagent runtime, compaction, and model-map profiles

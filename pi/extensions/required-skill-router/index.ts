@@ -1,7 +1,4 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 
 type SkillTag = {
   name: string;
@@ -39,22 +36,6 @@ function expandEquivalentSkills(name: string): string[] {
     if (group.has(low)) return [...group];
   }
   return [low];
-}
-
-function probeLogPath() {
-  if (process.env.REQUIRED_SKILL_ROUTER_PROBE_LOG) return process.env.REQUIRED_SKILL_ROUTER_PROBE_LOG;
-
-  const piAgentDir = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
-  const flagPath = path.join(piAgentDir, ".required-skill-router-probe-enabled");
-  if (fs.existsSync(flagPath)) return path.join(piAgentDir, "required-skill-router-probe.jsonl");
-
-  return "";
-}
-
-function appendProbe(event: string, data: Record<string, unknown> = {}) {
-  const logPath = probeLogPath();
-  if (!logPath) return;
-  fs.appendFileSync(logPath, JSON.stringify({ event, pid: process.pid, ...data }) + "\n", "utf8");
 }
 
 export function extractRequiredSkills(text: string): SkillTag[] {
@@ -96,16 +77,10 @@ function requiredSkillProtocol(skills: SkillTag[], loadedSkills: ReadonlySet<str
 }
 
 export function skillLoadedFromReadPath(readPath: string, requiredSkillNames: string[]) {
-  const normalized = String(readPath || "").replace(/\\/g, "/").trim().replace(/['"`)+,;]+$/g, "");
+  const normalized = String(readPath || "").replace(/\\/g, "/");
   return requiredSkillNames.find((reqName) =>
-    expandEquivalentSkills(reqName).some(
-      (name) =>
-        normalized === `skills/${name}/SKILL.md` ||
-        normalized === `skills/${name}` ||
-        normalized.endsWith(`/skills/${name}/SKILL.md`) ||
-        normalized.endsWith(`/skills/${name}`) ||
-        normalized.includes(`/skills/${name}/SKILL.md`) ||
-        normalized.includes(`skills/${name}/SKILL.md`),
+    expandEquivalentSkills(reqName).some((name) =>
+      normalized === `skills/${name}/SKILL.md` || normalized.endsWith(`/skills/${name}/SKILL.md`),
     ),
   );
 }
@@ -202,30 +177,35 @@ function recoverLoadedSkillsFromSession(ctx: unknown, candidateNames: string[], 
         : [];
   if (!Array.isArray(entries) || entries.length === 0) return;
 
+  const pendingSkillReads = new Map<string, string[]>();
+
   for (const rawEntry of entries) {
     if (!rawEntry || typeof rawEntry !== "object") continue;
     const entry = rawEntry as Record<string, unknown>;
-    if (entry.type === "compaction" && typeof entry.summary === "string") {
-      for (const skill of extractSkillsLoadedFromText(entry.summary, candidateNames)) {
-        targetSet.add(skill);
-      }
-      continue;
-    }
     const msg = (entry.message && typeof entry.message === "object" ? entry.message : entry) as Record<string, unknown>;
     if (msg.role === "assistant" && Array.isArray(msg.content)) {
+      pendingSkillReads.clear();
       for (const item of msg.content) {
         if (item && typeof item === "object" && (item as { type?: unknown }).type === "toolCall") {
-          const call = item as { name?: unknown; arguments?: unknown };
-          for (const skill of extractSkillsLoadedFromToolCall(String(call.name || ""), call.arguments, candidateNames)) {
-            targetSet.add(skill);
+          const call = item as { id?: unknown; name?: unknown; arguments?: unknown };
+          const callId = typeof call.id === "string" ? call.id : "";
+          // A shell/code result or a generated summary cannot attest a native file read.
+          if (!callId || call.name !== "read") continue;
+          const matched = extractSkillsLoadedFromToolCall(call.name, call.arguments, candidateNames);
+          if (matched.length > 0) {
+            pendingSkillReads.set(callId, matched);
           }
         }
       }
-    } else if (msg.role === "toolResult" && !msg.isError && msg.toolName === "read") {
-      const contentText = JSON.stringify(msg.content ?? "");
-      for (const name of candidateNames) {
-        if (contentText.includes(`name: ${name}\\n`) || contentText.includes(`name: ${name}\n`)) {
-          targetSet.add(name);
+    } else if (msg.role === "toolResult") {
+      const toolCallId = typeof msg.toolCallId === "string" ? msg.toolCallId : "";
+      if (!toolCallId) continue;
+      const matched = pendingSkillReads.get(toolCallId);
+      if (!matched) continue;
+      pendingSkillReads.delete(toolCallId);
+      if (msg.toolName === "read" && msg.isError !== true) {
+        for (const skill of matched) {
+          targetSet.add(skill);
         }
       }
     }
@@ -236,30 +216,21 @@ export default function requiredSkillRouter(pi: ExtensionAPI) {
   const activeRequiredSkills = new Set<string>();
   const loadedRequiredSkills = new Set<string>();
 
-  appendProbe("extension_loaded");
-
-  pi.registerCommand("required-skill-router-status", {
+  const statusCommand: Parameters<ExtensionAPI["registerCommand"]>[1] = {
     description: "Report Required Skill Router discovery status",
     handler: async (_args, ctx) => {
-      const commands = pi.getCommands();
-      const skillCommands = commands
-        .filter((command) => command.source === "skill")
-        .map((command) => command.name)
-        .sort();
-      const optionSkills = (ctx.getSystemPromptOptions().skills ?? []) as Array<{ name?: string }>;
-      const optionSkillNames = optionSkills.map((skill) => skill?.name).filter(Boolean).sort();
-      const payload = { skillCommands, optionSkillNames };
-      appendProbe("status_command", payload);
-      ctx.ui.notify(`Required Skill Router: ${skillCommands.length} skill commands discovered.`, "info");
+      const count = pi.getCommands().filter((command) => command.source === "skill").length;
+      ctx.ui.notify(`Required Skill Router: ${count} skill commands discovered.`, "info");
     },
-  });
+  };
+  pi.registerCommand("skill-router-status", statusCommand);
+  pi.registerCommand("required-skill-router-status", statusCommand);
 
   pi.on("session_start", async (event) => {
     if (event.reason === "new") {
       activeRequiredSkills.clear();
       loadedRequiredSkills.clear();
     }
-    appendProbe("session_start", { reason: event.reason });
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
@@ -286,12 +257,6 @@ export default function requiredSkillRouter(pi: ExtensionAPI) {
       return explicit ?? { name, source: "requires-skill-tag" };
     });
 
-    appendProbe("before_agent_start", {
-      requiredSkills: effectiveSkills.map((skill) => skill.name),
-      loadedSkills: [...loadedRequiredSkills],
-      skillOptionCount: event.systemPromptOptions?.skills?.length ?? 0,
-    });
-
     if (effectiveSkills.length === 0) return;
 
     return {
@@ -303,7 +268,6 @@ export default function requiredSkillRouter(pi: ExtensionAPI) {
     if (activeRequiredSkills.size === 0) return;
 
     if (event.toolName === "read") {
-      appendProbe("read_attempt", { path: String((event.input as { path?: unknown })?.path || "") });
       return;
     }
 
@@ -316,7 +280,6 @@ export default function requiredSkillRouter(pi: ExtensionAPI) {
     const missing = verdict.missing;
     if (!verdict.block) return;
 
-    appendProbe("blocked_tool", { toolName: event.toolName, missing });
     return {
       block: true,
       reason: `Required skill(s) not loaded: ${missing.join(", ")}. Read each required skill's SKILL.md before mutating files.`,
@@ -333,7 +296,6 @@ export default function requiredSkillRouter(pi: ExtensionAPI) {
     );
     for (const loaded of matchedSkills) {
       loadedRequiredSkills.add(loaded);
-      appendProbe("skill_loaded", { skill: loaded, toolName: event.toolName });
     }
   });
 }

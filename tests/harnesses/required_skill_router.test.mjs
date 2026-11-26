@@ -41,3 +41,82 @@ test("Invar cannot discharge the skill gate, but native read unlocks the mutator
     assert.equal(await attempt("codemode", { code: `return tools.${operation}({})` }), undefined);
   }
 });
+
+test("session recovery ignores failed, unreturned, and uncorrelated toolResults, and recovers correlated successful skill reads", async () => {
+  const attempt = async (branch) => {
+    const handlers = new Map();
+    router({ on: (name, handler) => handlers.set(name, handler), registerCommand() {} });
+    const context = { sessionManager: { getBranch: () => branch } };
+    await handlers.get("before_agent_start")({ prompt: `[REQUIRES_SKILL: ${skill}]`, systemPrompt: "fixture" }, context);
+    return handlers.get("tool_call")({ toolName: "edit", input: { path: "foo.ts" } });
+  };
+
+  // 1. Failed read toolResult (isError: true) + unreturned toolCall must NOT recover
+  const failedResult = await attempt([
+    { type: "message", message: { role: "assistant", content: [
+      { type: "toolCall", id: "call_fail", name: "read", arguments: { path } },
+      { type: "toolCall", id: "call_unreturned", name: "read", arguments: { path } },
+    ] } },
+    { type: "message", message: { role: "toolResult", toolCallId: "call_fail", toolName: "read", isError: true,
+      content: [{ type: "text", text: "ENOENT" }] } },
+  ]);
+  assert.equal(failedResult?.block, true);
+
+  // 2. Uncorrelated successful read toolResult (even containing name: <skill>) must NOT recover
+  const uncorrelatedResult = await attempt([
+    { type: "message", message: { role: "assistant", content: [
+      { type: "toolCall", id: "call_other", name: "read", arguments: { path: `${path}.backup` } },
+      { type: "toolCall", id: "call_shell", name: "bash", arguments: { command: `echo ${path}` } },
+    ] } },
+    { type: "message", message: { role: "toolResult", toolCallId: "call_other", toolName: "read", isError: false,
+      content: [{ type: "text", text: `name: ${skill}\nBody` }] } },
+    { type: "message", message: { role: "toolResult", toolCallId: "call_shell", toolName: "bash", isError: false } },
+    { type: "compaction", summary: `Attempted to read ${path}` },
+  ]);
+  assert.equal(uncorrelatedResult?.block, true);
+
+  // 3. Correlated successful read toolResult DOES recover
+  const successResult = await attempt([
+    { type: "message", message: { role: "assistant", content: [
+      { type: "toolCall", id: "call_ok", name: "read", arguments: { path } },
+    ] } },
+    { type: "message", message: { role: "toolResult", toolCallId: "call_ok", toolName: "read", isError: false,
+      content: [{ type: "text", text: "Skill instructions" }] } },
+  ]);
+  assert.equal(successResult, undefined);
+});
+
+test("required-skill-router-status command works without probe logging", async () => {
+  const { mkdtempSync, existsSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "rsr-no-probe-"));
+  const probeFile = join(dir, "probe.jsonl");
+  const prevEnv = process.env.REQUIRED_SKILL_ROUTER_PROBE_LOG;
+  process.env.REQUIRED_SKILL_ROUTER_PROBE_LOG = probeFile;
+  try {
+    const commands = new Map();
+    const notices = [];
+    router({
+      on() {},
+      registerCommand: (name, def) => commands.set(name, def),
+      getCommands: () => [
+        { name: "skill:contract-and-simplicity", source: "skill" },
+        { name: "other", source: "extension" },
+      ],
+    });
+    const statusCmd = commands.get("skill-router-status");
+    assert.ok(statusCmd);
+    assert.equal(commands.get("required-skill-router-status"), statusCmd);
+    await statusCmd.handler("", {
+      ui: { notify: (msg, level) => notices.push({ msg, level }) },
+    });
+    assert.equal(notices.length, 1);
+    assert.match(notices[0].msg, /1 skill commands discovered/);
+    assert.equal(existsSync(probeFile), false);
+  } finally {
+    if (prevEnv === undefined) delete process.env.REQUIRED_SKILL_ROUTER_PROBE_LOG;
+    else process.env.REQUIRED_SKILL_ROUTER_PROBE_LOG = prevEnv;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

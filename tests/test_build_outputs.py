@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 
 from scripts.build import install_seed_json, npm_package_needs_update
 
@@ -34,7 +33,9 @@ def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_
     (overlay / "AGENTS.local.md").write_text("Local guidance must not appear.\n")
     output = _build(root, env, "--no-overlay")
     assert (output / "AGENTS.md").read_bytes() == (root / "pi/AGENTS.md").read_bytes()
-    assert _json(output / "settings.base.merged.json")["packages"] == [
+    settings = _json(output / "settings.base.merged.json")
+    assert {"defaultProjectTrust", "enabledModels", "theme", "terminal"}.isdisjoint(settings)
+    assert settings["packages"] == [
         "npm:pi-larva@^0.8.12", "npm:pi-nunc@^0.3.4",
     ]
     assert _json(output / "models.json") == _json(root / "pi/profile/models.base.json")
@@ -47,7 +48,6 @@ def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_
         "VECTL_PLAN_ADMISSION_EXECUTABLE_SHA256": "sha256:" + hashlib.sha256((root / "pi" / adapter).read_bytes()).hexdigest(),
         "VECTL_PLAN_ADMISSION_TIMEOUT_SECONDS": "30",
     }
-    assert not (output / "tela.yaml").exists()
     assert not pi_dir.exists()
 
 
@@ -58,12 +58,11 @@ def test_overlay_build_renders_merged_profile_and_generated_policies(isolated_ha
     _put(overlay / "pi/models.overlay.json", {"providers": {"example": {"baseUrl": "https://example.test"}}})
     _put(overlay / "mcp/servers.overlay.json", {"mcpServers": {
         "gateway": {"type": "stdio", "command": "fixture-gateway",
-                    "args": ["--config", "${OVERLAY_DIR}/mcp/tela.yaml"],
+                    "args": ["--config", "${PI_DIR}/gateway.yaml", "${OVERLAY_DIR}/data", "${HOME}/fixtures"],
                     "env": {"TOKEN": "${FIXTURE_TOKEN}"}, "directTools": ["sample_read"]},
     }})
     (overlay / "AGENTS.local.md").write_text("\nLocal guidance.\n")
     (overlay / "agents.overlay.yaml").write_text("agents: {general: {thinking: low}}\n")
-    (overlay / "mcp/tela.yaml").write_text('root: "${HOME}/fixtures"\n')
     output = _build(root, {**env, "FIXTURE_TOKEN": "fixture-secret"}, "--overlay", str(overlay))
     assert (output / "AGENTS.md").read_text() == (root / "pi/AGENTS.md").read_text().rstrip() + "\n\nLocal guidance.\n"
     settings = _json(output / "settings.base.merged.json")
@@ -74,10 +73,13 @@ def test_overlay_build_renders_merged_profile_and_generated_policies(isolated_ha
                          "example": {"baseUrl": "https://example.test"}}
     servers = _json(output / "mcp.json")["mcpServers"]
     assert set(servers) == {"vectl", "gateway"}
-    assert servers["gateway"] == {"command": "fixture-gateway", "args": ["--config", str(pi_dir / "tela.yaml")],
-                                   "env": {"TOKEN": "${FIXTURE_TOKEN}"}, "exposure": "deferred",
-                                   "toolExposure": {"sample_read": "direct"}}
-    assert yaml.safe_load((output / "tela.yaml").read_text()) == {"root": str(home / "fixtures")}
+    assert servers["gateway"] == {
+        "command": "fixture-gateway",
+        "args": ["--config", str(pi_dir / "gateway.yaml"), str(overlay / "data"), str(home / "fixtures")],
+        "env": {"TOKEN": "${FIXTURE_TOKEN}"}, "exposure": "deferred",
+        "toolExposure": {"sample_read": "direct"},
+    }
+    assert not (output / "gateway.yaml").exists()
     larva = output / "larva"
     assert _json(larva / "thinking-policy.json")["personas"]["general"] == "low"
     denied = _json(larva / "tool-policy.json")["personas"]["vectl-planner"]["deny"]

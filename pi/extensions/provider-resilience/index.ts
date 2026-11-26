@@ -27,7 +27,7 @@ const GEMINI_TURN_MARKER_LEAK_RE =
 const GEMINI_TRAILING_SUFFIX_LEAK_RE =
   /(?:[ \t]*(?:\]#|[!$*`]\])(?:\s*(?:WAIT|Wait|Let's\s+(?:make\s+sure|check|emit|output|remove)|Continuing as events arrive\.)[\s\S]*|[ \t]*\.\.\.)?)[ \t\r\n]*$/;
 const GEMINI_DRAFT_BRIDGE_HINT_RE =
-  /(?:[ \t]*(?:\]#|[!$*`]\])|\b(?:WAIT|Wait)\b|\bLet's\s+(?:make\s+sure|check|emit|output|remove)\b|<\/?thought>|\[Tool calls:\s*none\])/;
+  /(?:\]#|[!$*`]\])\s*(?:WAIT\b|Wait\b|Let's\s+(?:make\s+sure|check|emit|output|remove)\b|\[Tool calls:\s*none\])|<\/?thought>/;
 const COMPLETE_TEXT_TERMINAL_RE = /[。？！.!?”’"'`)\]}]\s*$/;
 const SUBAGENT_OUTPUT_ARTIFACT_PATH_RE = /(?:^|[\\/])subagent-output-artifacts[\\/][^\\/]+\.txt$/;
 
@@ -178,10 +178,7 @@ export function collapseGeminiDuplicatedText(text: string): { text: string; chan
   }
   const bridgeTail = firstPart.slice(Math.max(0, firstPart.length - 360));
   const hasBridgeHint = GEMINI_DRAFT_BRIDGE_HINT_RE.test(bridgeTail);
-  const firstTrimmedLen = firstPart.trimEnd().length;
-  const isVerbatimDouble =
-    Math.abs(firstTrimmedLen - secondPart.length) <= Math.max(16, Math.floor(secondPart.length * 0.15)) &&
-    secondPart.startsWith(firstPart.slice(0, Math.min(80, Math.floor(secondPart.length * 0.6))));
+  const isVerbatimDouble = firstPart.trimEnd() === secondPart;
   if (!hasBridgeHint && !isVerbatimDouble) {
     return { text, changed: false };
   }
@@ -523,13 +520,6 @@ export function activePersonaCompactThreshold(
   return PERSONA_COMPACT_THRESHOLD_TOKENS[committed] ?? null;
 }
 
-export function isOrchestratorPersonaActive(
-  pi: Pick<ExtensionAPI, "events">,
-  ctx: Pick<ExtensionContext, "sessionManager" | "getSystemPrompt">,
-): boolean {
-  return activePersonaCompactThreshold(pi, ctx) === ORCHESTRATOR_COMPACT_THRESHOLD_TOKENS;
-}
-
 function stepDownThinkingLevel(current: string | undefined): "medium" | "low" | null {
   if (current === "max" || current === "xhigh" || current === "high") return "medium";
   if (current === "medium") return "low";
@@ -540,7 +530,8 @@ export default function providerResilienceExtension(pi: ExtensionAPI) {
   let silentStopRetries = 0;
   let vertexMalformedRetries = 0;
   let geminiRoleLeakRetries = 0;
-  let savedThinkingLevelBeforeDowngrade: string | undefined;
+  type ThinkingLevel = ReturnType<ExtensionAPI["getThinkingLevel"]>;
+  let thinkingDowngrade: { original: ThinkingLevel; applied: ThinkingLevel } | undefined;
   let compactionInFlight = false;
   let lastCompactLeafId: string | undefined;
   let lastCompactAttemptAt = 0;
@@ -554,14 +545,15 @@ export default function providerResilienceExtension(pi: ExtensionAPI) {
   };
 
   const restoreDowngradedThinkingLevel = () => {
-    if (savedThinkingLevelBeforeDowngrade !== undefined) {
-      const target = savedThinkingLevelBeforeDowngrade;
-      savedThinkingLevelBeforeDowngrade = undefined;
-      try {
-        pi.setThinkingLevel?.(target as Parameters<NonNullable<ExtensionAPI["setThinkingLevel"]>>[0]);
-      } catch {
-        // Ignore if session/runner does not support dynamic thinking level changes
+    const downgrade = thinkingDowngrade;
+    thinkingDowngrade = undefined;
+    if (!downgrade) return;
+    try {
+      if (pi.getThinkingLevel?.() === downgrade.applied) {
+        pi.setThinkingLevel?.(downgrade.original);
       }
+    } catch {
+      // Ignore if session/runner does not support dynamic thinking level changes
     }
   };
 
@@ -594,6 +586,18 @@ export default function providerResilienceExtension(pi: ExtensionAPI) {
 
   pi.on("session_shutdown", async () => {
     clearPendingSettleTimer();
+    resetRetryCounters();
+  });
+
+  pi.on("agent_end", async (event, ctx) => {
+    // Pi also emits agent_end between attempts, before deciding on native retry.
+    // Keep the counters and thinking level until that retry sequence settles.
+    const last = event.messages.findLast((message) => message.role === "assistant");
+    if (last?.role === "assistant" && last.stopReason === "error" &&
+        !isContextOverflow(last, ctx.model?.contextWindow) && isRetryableAssistantError(last)) {
+      return;
+    }
+    resetRetryCounters();
   });
 
   pi.on("message_start", async (event) => {
@@ -630,8 +634,16 @@ export default function providerResilienceExtension(pi: ExtensionAPI) {
       return;
     }
 
+    if (msg.stopReason === "aborted") {
+      resetRetryCounters();
+      return;
+    }
+
     const errorMessage = typeof msg.errorMessage === "string" ? msg.errorMessage : "";
     if (errorMessage.includes("Nunc local ")) {
+      if (msg.stopReason === "error") {
+        restoreDowngradedThinkingLevel();
+      }
       return;
     }
 
@@ -744,11 +756,9 @@ export default function providerResilienceExtension(pi: ExtensionAPI) {
           ) {
             const currentLevel = pi.getThinkingLevel();
             const nextLevel = stepDownThinkingLevel(currentLevel);
-            if (nextLevel) {
-              if (savedThinkingLevelBeforeDowngrade === undefined) {
-                savedThinkingLevelBeforeDowngrade = currentLevel;
-              }
+            if (nextLevel && (!thinkingDowngrade || currentLevel === thinkingDowngrade.applied)) {
               pi.setThinkingLevel(nextLevel);
+              thinkingDowngrade = { original: thinkingDowngrade?.original ?? currentLevel, applied: nextLevel };
             }
           }
           return {
@@ -778,44 +788,55 @@ export default function providerResilienceExtension(pi: ExtensionAPI) {
         return;
       }
 
-      if (msg.stopReason === "error" && VERTEX_MALFORMED_RE.test(errorMessage)) {
-        const recovered = recoverGeminiMalformedStopPayload(effectiveMsg);
-        if (recovered.recovered) {
-          resetRetryCounters();
-          return { message: recovered.message as unknown as typeof event.message };
+      if (msg.stopReason === "error") {
+        if (VERTEX_MALFORMED_RE.test(errorMessage)) {
+          const recovered = recoverGeminiMalformedStopPayload(effectiveMsg);
+          if (recovered.recovered) {
+            resetRetryCounters();
+            return { message: recovered.message as unknown as typeof event.message };
+          }
+
+          const original = msg as Parameters<typeof isRetryableAssistantError>[0];
+          if (isContextOverflow(original, ctx.model?.contextWindow)) {
+            restoreDowngradedThinkingLevel();
+            return;
+          }
+          if (isRetryableAssistantError(original)) {
+            return;
+          }
+
+          vertexMalformedRetries += 1;
+          if (vertexMalformedRetries <= MAX_VERTEX_MALFORMED_RETRIES) {
+            const prefixed = {
+              ...msg,
+              errorMessage: `Google Vertex server_error: ${errorMessage} (attempt ${vertexMalformedRetries}/${MAX_VERTEX_MALFORMED_RETRIES})`,
+            } as Parameters<typeof isRetryableAssistantError>[0];
+            if (isRetryableAssistantError(prefixed)) {
+              return { message: prefixed as unknown as typeof event.message };
+            }
+          }
+
+          restoreDowngradedThinkingLevel();
+          return {
+            message: {
+              ...msg,
+              errorMessage: `${errorMessage} (after ${MAX_VERTEX_MALFORMED_RETRIES} retries)`,
+            } as unknown as typeof event.message,
+          };
         }
 
         const original = msg as Parameters<typeof isRetryableAssistantError>[0];
-        if (isContextOverflow(original, ctx.model?.contextWindow) || isRetryableAssistantError(original)) {
-          return;
+        if (isContextOverflow(original, ctx.model?.contextWindow) || !isRetryableAssistantError(original)) {
+          restoreDowngradedThinkingLevel();
         }
-
-        vertexMalformedRetries += 1;
-        if (vertexMalformedRetries <= MAX_VERTEX_MALFORMED_RETRIES) {
-          const prefixed = {
-            ...msg,
-            errorMessage: `Google Vertex server_error: ${errorMessage} (attempt ${vertexMalformedRetries}/${MAX_VERTEX_MALFORMED_RETRIES})`,
-          } as Parameters<typeof isRetryableAssistantError>[0];
-          if (isRetryableAssistantError(prefixed)) {
-            return { message: prefixed as unknown as typeof event.message };
-          }
-        }
-
-        return {
-          message: {
-            ...msg,
-            errorMessage: `${errorMessage} (after ${MAX_VERTEX_MALFORMED_RETRIES} retries)`,
-          } as unknown as typeof event.message,
-        };
       }
     }
   });
 
   pi.on("agent_settled", async (event, ctx) => {
     clearPendingSettleTimer();
-    if (event.aborted) {
-      return;
-    }
+    resetRetryCounters();
+    if (event.aborted) return;
 
     const sessionId = ctx.sessionManager.getSessionId();
     const leafId = ctx.sessionManager.getLeafId() ?? "";

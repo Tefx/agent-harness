@@ -10,7 +10,7 @@ This repository is the public source of truth for reusable agent configuration f
   - global instructions (`pi/AGENTS.md`, referenced by root `AGENTS.md`)
   - shared skills (`skills/contract-and-simplicity`, `skills/dse-closure`, `skills/harness-rsi`)
   - 21 active persona contracts (`agents/*.md`), semantic slot routing (`models.yaml`), and persona assignments (`agents.yaml`)
-  - Pi extensions (`pi/extensions/`), prompts (`pi/prompts/`), executable gate/admission scripts (`pi/scripts/`), and base profile (`pi/profile/settings.base.json`, `pi/profile/models.base.json`)
+  - three Pi extensions (`required-skill-router`, `provider-resilience`, and `reminder.ts` in `pi/extensions/`), prompts (`pi/prompts/`), executable gate/admission scripts (`pi/scripts/`), and base profile (`pi/profile/settings.base.json`, `pi/profile/models.base.json`)
   - canonical public MCP declaration (`mcp/servers.json` for `vectl`)
   - Larva runtime configuration (`pi/larva/compaction.json`, `pi/larva/subagent-runtime.json`, `pi/larva/model-map.json`, `pi/larva/model-map.openrouter.json`)
 - **Optional overlay (`--overlay DIR` / `--no-overlay`)**:
@@ -24,8 +24,8 @@ python3 scripts/build.py [--overlay DIR|--no-overlay]
 ```
 
 - `scripts/build.py` resolves the public base and optional overlay into `.build/`, generating `.build/pi/mcp.json`, merged profile files, and generated Larva policy artifacts.
-- `./install.sh` pins the same resolved overlay for build and registry sync. It installs into `~/.pi/agent` (or `$PI_CODING_AGENT_DIR`) and records ownership in `.harness-managed.json`. Switching to `--no-overlay` removes former overlay links and servers; custom MCP servers remain.
-- Profile mappings merge recursively, with `_replace: true` and `_delete: true` on mapping entries. Settings lists `packages`, `enabledModels`, and `defaultTools` use ordered union; `~/` in package paths expands before deduplication. `providers.<provider>.models` merges entries by `id`. `${HOME}` and `${OVERLAY_DIR}` in MCP templates expand at build time. Other environment placeholders are not written as values into build output.
+- `./install.sh` pins the same resolved overlay for build and registry sync. It installs into `~/.pi/agent` (or `$PI_CODING_AGENT_DIR`) and records ownership in `.harness-managed.json`. Switching to `--no-overlay` removes formerly managed overlay assets and servers from the Pi profile without running the overlay hook. Assets deployed separately by the overlay hook are not managed by Public Core.
+- Profile mappings merge recursively, with `_replace: true` and `_delete: true` on mapping entries. Settings lists `packages`, `enabledModels`, and `defaultTools` use ordered union; `~/` in package paths expands before deduplication. `providers.<provider>.models` merges entries by `id`. `${HOME}`, `${OVERLAY_DIR}`, and `${PI_DIR}` in MCP templates expand at build time. Other environment placeholders are not written as values into build output.
 - Installation never overwrites old symlink *targets*. It replaces links at their installed paths with regular config files, retains undeclared host settings, and removes formerly managed settings no longer declared. Trust seeds add defaults without replacing existing user values.
 
 ## Larva Registry & Policy Ownership
@@ -50,7 +50,7 @@ python3 scripts/sync_larva.py --check-policies DIR
 ## Pi Profile & Extensions
 
 - `pi/profile/settings.base.json` stores portable Pi defaults (`larva.defaultPersona: "general"`, `nunc.memoryTools: true`, `packages: ["npm:pi-larva@^0.8.12", "npm:pi-nunc@^0.3.4"]`, compaction overrides, retry settings) and excludes machine-local fields (per-device identifiers, `lastChangelogVersion`, `defaultProvider`, `defaultModel`).
-- `pi/profile/models.base.json` retains `openrouter` and `openai` model overrides while omitting obsolete `google-vertex` `xhigh` overrides.
+- Public Core leaves project trust at Pi's default (`ask`) and does not set appearance, terminal, or model-picker preferences. An overlay may set those preferences.
 - `pi/larva/subagent-runtime.json` enables `builtin:mcp`, `builtin:codemode`, `builtin:tool-search`, `pi-agent:extensions/required-skill-router`, `pi-agent:extensions/provider-resilience`, and `pi-agent:npm/node_modules/pi-nunc` for bounded subagent execution.
 - `pi/scripts/vectl_plan_mutation_admission.py` and `pi/scripts/review_report_validator.py` are installed as executable scripts for Vectl Plan admission and `gate.report.v2` / `verifier.report.v2` validation.
 

@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from pi.scripts.review_report_validator import validate_report
+from pi.scripts.vectl_plan_mutation_admission import _RETIRED_PERSONAS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -157,15 +158,6 @@ def test_active_variant_names_are_model_agnostic_and_self_consistent() -> None:
             assert frontmatter["variant"] == variant, path
 
 
-def test_external_persona_specs_are_not_dotfiles_active_sources() -> None:
-    source = yaml.safe_load((ROOT / "agents.yaml").read_text())
-    agents = source["agents"]
-    external = source.get("externally_managed_personas", {})
-
-    assert set(external) == set()
-    assert set(agents).isdisjoint(external)
-
-
 def test_every_active_fenced_machine_contract_has_its_exact_root_schema() -> None:
     agents = _active_agents()
     seen: set[str] = set()
@@ -212,29 +204,7 @@ def test_bounded_entropy_prompt_caps_and_dse_conservation_contracts() -> None:
 
 def test_active_reviewers_cannot_spawn_and_retired_personas_stay_removed() -> None:
     agents = _active_agents()
-    for retired in (
-        "vectl-demolition-planner",
-        "jira-complexity-scorer",
-        "conflict-resolver",
-        "project-guide",
-        "spec-verifier",
-        "turing",
-        "se-expert",
-        "tech-cofounder",
-        "python-engineer",
-        "rust-engineer",
-        "node-typescript-engineer",
-        "golang-developer",
-        "ios-developer",
-        "python-senior",
-        "rust-senior",
-        "spec-readiness-auditor",
-        "homeassistant-expert",
-        "resolution-arbiter",
-        "vernier-drift-reviewer",
-        "vernier-stall-reviewer",
-    ):
-        assert retired not in agents
+    assert _RETIRED_PERSONAS.isdisjoint(agents)
 
     for persona_id, config in agents.items():
         frontmatter = yaml.safe_load(

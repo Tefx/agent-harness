@@ -84,9 +84,6 @@
         }
       ],
       "modelOverrides": {
-        "google/gemini-4-argon": {
-          "maxTokens": 65536
-        },
         "google/gemini-4-carbon": {
           "maxTokens": 65536
         },
@@ -100,9 +97,6 @@
     },
     "openai": {
       "modelOverrides": {
-        "gpt-6.1-sol": {
-          "contextWindow": 400000
-        },
         "gpt-6.2-astra": {
           "contextWindow": 400000
         },

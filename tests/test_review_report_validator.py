@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "pi/scripts/review_report_validator.py"
 
@@ -603,3 +605,39 @@ def test_cli_binding_only_validates_gate_and_verifier_bindings(tmp_path: Path) -
     assert bad_res["valid"] is False
     assert bad_res["binding_checked"] is False
     assert any("missing keys" in err for err in bad_res["errors"])
+
+
+@pytest.mark.parametrize("raw_binding", ["null", "[]", '"str"', "123", "false"])
+def test_cli_rejects_explicit_null_or_non_object_binding(
+    tmp_path: Path, raw_binding: str
+) -> None:
+    report_path = tmp_path / "report.json"
+    binding_path = tmp_path / "binding.json"
+    report_path.write_text(json.dumps(gate_report()))
+    binding_path.write_text(raw_binding)
+
+    process = subprocess.run(
+        [
+            "python3",
+            str(SCRIPT),
+            "--kind",
+            "gate",
+            "--binding",
+            str(binding_path),
+            str(report_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert process.returncode == 1
+    result = json.loads(process.stdout)
+    assert result == {
+        "valid": False,
+        "binding_checked": False,
+        "kind": "gate",
+        "schema_version": "gate.report.v2",
+        "evidence_disposition": None,
+        "errors": ["binding must be a JSON object"],
+    }

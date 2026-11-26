@@ -148,7 +148,6 @@ export default function (pi: ExtensionAPI) {
               });
               if (!lines.length) lines = [theme.fg("muted", "No pending reminders.")];
             }
-            // Match conversation-md-export and sticky-reader chrome.
             const bg = "\x1b[48;5;235m";
             const surface = (s: string) => bg + s.replace(/\x1b\[(?:0)?m/g, `\x1b[0m${bg}`) + "\x1b[0m";
             const border = (s: string) => `\x1b[38;5;116m${s}\x1b[39m`;
