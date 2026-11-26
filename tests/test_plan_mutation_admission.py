@@ -137,6 +137,54 @@ def test_legal_candidate_is_approved_and_bound_to_exact_bytes(tmp_path: Path) ->
     assert yaml.safe_load(candidate_path.read_text()) == candidate
 
 
+@pytest.mark.parametrize("yaml_available_after_reexec", [True, False])
+def test_standalone_admission_reexecs_once_without_yaml(
+    tmp_path: Path, yaml_available_after_reexec: bool,
+) -> None:
+    base_path = tmp_path / "base plan.yaml"
+    candidate_path = tmp_path / "candidate plan.yaml"
+    verdict_path = tmp_path / "verdict.json"
+    _dump(base_path, _plan())
+    candidate_bytes = _dump(candidate_path, _plan())
+    verdict_path.touch(mode=0o600)
+    cli_args = ["--base", str(base_path), "--candidate", str(candidate_path), "--verdict", str(verdict_path)]
+
+    # Exercise the real exec boundary without consulting a package index or cache.
+    # The first interpreter always skips site-packages. The stub either supplies
+    # the test interpreter's PyYAML or re-enters with site-packages still disabled.
+    uv = tmp_path / "uv"
+    uv.write_text(
+        '#!/bin/sh\n'
+        'printf "%s\\n" "$_VECTL_ADMISSION_REEXEC" "$@" >> uv-invocations\n'
+        'shift 5\n'
+        + ('exec "$TEST_PYTHON" -I "$@"\n' if yaml_available_after_reexec
+           else 'exec "$TEST_PYTHON" -I -S "$@"\n')
+    )
+    uv.chmod(0o700)
+    env = {**os.environ, "PATH": str(tmp_path), "TEST_PYTHON": sys.executable}
+    env.pop("_VECTL_ADMISSION_REEXEC", None)
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", str(ADAPTER), *cli_args], cwd=tmp_path, env=env,
+        capture_output=True, text=True, timeout=5,
+    )
+
+    assert (tmp_path / "uv-invocations").read_text().splitlines() == [
+        "1", "run", "--no-project", "--with", "pyyaml", "python3", str(ADAPTER.resolve()), *cli_args,
+    ]
+    assert result.stdout == ""
+    if yaml_available_after_reexec:
+        assert result.returncode == 0, result.stderr
+        assert json.loads(verdict_path.read_text()) == {
+            "schema_version": "vectl.plan-mutation-admission.v1",
+            "decision": "approve",
+            "candidate_sha256": "sha256:" + hashlib.sha256(candidate_bytes).hexdigest(),
+        }
+    else:
+        assert result.returncode != 0
+        assert "ModuleNotFoundError: No module named 'yaml'" in result.stderr
+        assert verdict_path.read_bytes() == b""
+
+
 @pytest.mark.parametrize("empty_phases", [{}, {"phases": []}], ids=["omitted", "explicit"])
 @pytest.mark.parametrize("direction", ["add-first-phase", "remove-last-pending-phase"])
 def test_empty_plan_transitions_are_approved(

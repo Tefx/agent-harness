@@ -12,11 +12,23 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
 
-import yaml
+try:
+    import yaml
+except ModuleNotFoundError:
+    if __name__ == "__main__" and os.environ.get("_VECTL_ADMISSION_REEXEC") != "1":
+        uv = shutil.which("uv")
+        if uv is not None:
+            os.environ["_VECTL_ADMISSION_REEXEC"] = "1"
+            os.execv(uv, [
+                uv, "run", "--no-project", "--with", "pyyaml", "python3",
+                str(Path(__file__).resolve()), *sys.argv[1:],
+            ])
+    raise
 
 VERDICT_SCHEMA = "vectl.plan-mutation-admission.v1"
 _IMMUTABLE_STATUSES = frozenset({"done", "completed", "skipped", "rejected"})
