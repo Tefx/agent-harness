@@ -198,6 +198,8 @@ def test_bounded_entropy_prompt_caps_and_dse_conservation_contracts() -> None:
     assert "Stage 0" in cas_text
     assert "Bucket 3" in cas_text
     assert "DEFER_LOW_ROI" in cas_text
+    assert "<= 2" in cas_text
+    assert "already fails closed" in cas_text
 
     assert (ROOT / "skills" / "dse-closure" / "SKILL.md").is_file()
     assert (ROOT / "skills" / "harness-rsi" / "SKILL.md").is_file()
