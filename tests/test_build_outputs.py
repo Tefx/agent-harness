@@ -36,7 +36,7 @@ def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_
     settings = _json(output / "settings.base.merged.json")
     assert {"defaultProjectTrust", "enabledModels", "theme", "terminal"}.isdisjoint(settings)
     assert settings["packages"] == [
-        "npm:pi-larva@^0.8.12", "npm:pi-nunc@^0.3.4",
+        "npm:pi-larva@^0.8.12", "npm:pi-nunc@^0.3.5",
     ]
     assert _json(output / "models.json") == _json(root / "pi/profile/models.base.json")
     mcp = _json(output / "mcp.json")["mcpServers"]
@@ -67,7 +67,7 @@ def test_overlay_build_renders_merged_profile_and_generated_policies(isolated_ha
     assert (output / "AGENTS.md").read_text() == (root / "pi/AGENTS.md").read_text().rstrip() + "\n\nLocal guidance.\n"
     settings = _json(output / "settings.base.merged.json")
     assert settings["theme"] == "example"
-    assert settings["packages"] == ["npm:pi-larva@^0.8.12", "npm:pi-nunc@^0.3.4", str(home / "local-extension")]
+    assert settings["packages"] == ["npm:pi-larva@^0.8.12", "npm:pi-nunc@^0.3.5", str(home / "local-extension")]
     providers = _json(output / "models.json")["providers"]
     assert providers == {**_json(root / "pi/profile/models.base.json")["providers"],
                          "example": {"baseUrl": "https://example.test"}}
