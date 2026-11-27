@@ -191,6 +191,7 @@ def test_bounded_entropy_prompt_caps_and_dse_conservation_contracts() -> None:
     assert "## 1. Four Engineering Conservation Laws (Grounding · Economy · Closure[DSE] · Boundary)" in global_text
     assert "## 2. Scope, Authority, Threat Model, and Design Objections" in global_text
     assert r"\partial \mathcal{S}_{\text{local-coop}}" in global_text
+    assert r"\partial \mathcal{S}_{\text{vendor-private}}" in global_text
 
     cas_path = ROOT / "skills" / "contract-and-simplicity" / "SKILL.md"
     cas_text = cas_path.read_text()
@@ -203,6 +204,11 @@ def test_bounded_entropy_prompt_caps_and_dse_conservation_contracts() -> None:
 
     assert (ROOT / "skills" / "dse-closure" / "SKILL.md").is_file()
     assert (ROOT / "skills" / "harness-rsi" / "SKILL.md").is_file()
+    assert (ROOT / "skills" / "system-rewrite" / "SKILL.md").is_file()
+
+    orch_text = (ROOT / "agents" / "vectl-orchestrator.causal-supervision.md").read_text()
+    assert "Autonomous Repair-Depth Circuit Breaker" in orch_text
+    assert "PIVOT_PI_DOWN" in orch_text
     assert (ROOT / "pi" / "prompts" / "dse.md").is_file()
     assert (ROOT / "pi" / "prompts" / "delta-review.md").is_file()
     assert (ROOT / "pi" / "prompts" / "rsi.md").is_file()

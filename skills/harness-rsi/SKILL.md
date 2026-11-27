@@ -41,7 +41,7 @@ Operate in one of two modes:
 - **Zero incident-literal or benchmark-literal scars:** never copy project-specific or benchmark-specific variable names, function names, or magic line-offset numbers into `pi/AGENTS.md` or general Skills/Personas. Lift every point failure to its representation-independent computer-science or state-machine primitive under $\mathcal{U} \times \{D, S, E\}$.
 - **Orthogonal layer separation (No 3× repetition):**
   - `pi/AGENTS.md` holds the universal **Four Engineering Conservation Laws (`Grounding · Economy · Closure[DSE] · Boundary`)** and single-source-of-truth host rules;
-  - `skills/*` holds on-demand procedural workflows and decision matrices (`dse-closure`, `contract-and-simplicity`, `harness-rsi`);
+  - `skills/*` holds on-demand procedural workflows and decision matrices (`dse-closure`, `contract-and-simplicity`, `harness-rsi`, `system-rewrite`);
   - `agents/*` holds role permissions, the role-specific Task Lens projection of $\mathcal{U} \times \{D, S, E\}$, and output schemas—never pasting `pi/AGENTS.md` sections verbatim.
 
 ## Phase 3 — Two Mandatory Admission Gates (Gate A & Gate B)

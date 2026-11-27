@@ -1,0 +1,41 @@
+---
+name: system-rewrite
+description: >-
+  Conservation and parity protocol for system rewrites, major-version
+  replacements, language/stack migrations, and multi-package consolidations.
+  Use whenever authoring, planning, implementing, or gate-auditing a rewrite or
+  replacement of an existing working system so preserved UX surfaces,
+  operational host guardrails, and battle-tested regression suites are never
+  silently lost to tautological new-spec certification.
+---
+
+# System Rewrite & Replacement Conservation (`system-rewrite`)
+
+## Purpose
+
+Replacing or consolidating a working system has a distinct failure mode absent from greenfield work: **unilateral deletion amnesia + tautological self-certification** (new spec lists deletions while under-specifying retained surfaces -> single coarse step re-synthesizes UI/adapters from scratch -> new stubbed tests assert the degraded skeleton -> Gate certifies `PASS` against the reduced spec). Enforce the four conservation rules below across architecture, planning, implementation, and cutover review.
+
+## 1. Dual-Ledger Parity Baseline (`Explicit Deletion Ledger` × `Preserved Parity Baseline`)
+
+Pin the prior stable Git tag or commit (`baseline_ref`) at the top of the specification. Every existing capability in `baseline_ref` must be partitioned exhaustively:
+- **Explicit Deletion Ledger**: exact subsystems, commands, flags, formats, or platforms intentionally retired in this release.
+- **Preserved Parity Baseline** (default inheritance for everything **not** in the Deletion Ledger):
+  1. **Interactive UX & Visual State Hierarchy**: CLI/TUI/GUI status-bar indicators, mode/state badges, interactive selectors/previews, multi-tab consoles/workbenches, borders, and custom message renderers. Never silently downgrade rich interactive surfaces into bare ASCII strings or single-line prose summaries.
+  2. **Host-Protocol & Operational Guardrails**: credential/auth-file projection into isolated child/worker directories, oversized IPC/RPC payload handling (graceful bounded projection/compaction rather than killing completed child processes on large output frames), daemon version handover, and crash/lease recovery.
+  3. **Regression Test Inheritance Matrix**: inventory preserved `baseline_ref` behavioral regression suites (UI interaction, memory/frame bounds, live credential/config wiring) via lightweight filename/test-title `ls`/`grep` (without reading multi-thousand-line test bodies in full during spec authoring) and map them to target test files before deleting legacy suites.
+
+## 2. Port-Then-Trim Over Blank-Page Re-Synthesis ($\Pi_{\downarrow}$)
+
+- For preserved interactive UI components, host-boundary adapters, and standard format parsers (YAML/TOML/JSON/CLI) already hardened in `baseline_ref`, **port the proven logic and its regression tests into the target module structure first, then delete retired branches ($\Pi_{\downarrow}$)**.
+- Never re-implement standard configuration/markup parsers from scratch when mature dependency or existing battle-tested logic exists, and never ask a single step to re-synthesize hundreds of lines of interactive UI from a one-sentence spec summary.
+
+## 3. Surface-Granular DAG Decomposition
+
+- Partition core runtime/store substrates and interactive client/extension surfaces into **separate bounded steps** ($\le 4\text{–}6$ mutable production files per step).
+- Route interactive Web/TUI/GUI/extension visual surfaces to `frontend-engineer` in dedicated step(s) separate from core protocol/supervisor mechanics; never bundle tools, commands, selectors, status indicators, and consoles into one monolithic step.
+- Cap iterative edge-case polishing on any single theoretical race via the Orchestrator's repair-depth circuit breaker so core user-facing surfaces are never starved.
+
+## 4. Anti-Tautology Cross-Version Gate & Unstubbed Live Dogfooding
+
+- **Cross-version diff mandatory**: Spec pre-reviews (`pathway-auditor`, `structural-auditor`, `uiux-auditor`) and phase/cutover `gate-reviewer` runs MUST inspect `baseline_ref` directly (`git show <baseline_ref>:<path>` / `git diff <baseline_ref>..HEAD`) on preserved surfaces to detect silent UX, guardrail, or parser regressions—never judging solely against the new spec's own reduced wording.
+- **No stub-only acceptance**: Passing unit/integration suites that stub UI registration callbacks as no-ops (`() => {}`) or use only toy in-memory mocks is `UNPROVEN` for cutover. Cutover acceptance requires at least one **unstubbed live-host smoke check** exercising real credential resolution, real UI/renderer output, and boundary-sized payloads exceeding default frame caps where applicable.

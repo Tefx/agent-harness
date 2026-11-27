@@ -8,7 +8,7 @@ This repository is the public source of truth for reusable agent configuration f
 
 - **Public base**:
   - global instructions (`pi/AGENTS.md`, referenced by root `AGENTS.md`)
-  - shared skills (`skills/contract-and-simplicity`, `skills/dse-closure`, `skills/harness-rsi`)
+  - shared skills (`skills/contract-and-simplicity`, `skills/dse-closure`, `skills/harness-rsi`, `skills/system-rewrite`)
   - 21 active persona contracts (`agents/*.md`), semantic slot routing (`models.yaml`), and persona assignments (`agents.yaml`)
   - three Pi extensions (`required-skill-router`, `provider-resilience`, and `reminder.ts` in `pi/extensions/`), prompts (`pi/prompts/`), executable gate/admission scripts (`pi/scripts/`), and base profile (`pi/profile/settings.base.json`, `pi/profile/models.base.json`)
   - canonical public MCP declaration (`mcp/servers.json` for `vectl`)

@@ -95,7 +95,7 @@ agent-harness/
 │   ├── scripts/               # Vectl plan admission guard & report schema validator
 │   ├── larva/                 # Subagent runtime, compaction, and model-map profiles
 │   └── profile/               # Portable Pi settings and model overrides
-├── skills/                    # On-demand lenses (contract-and-simplicity, dse-closure, harness-rsi)
+├── skills/                    # On-demand lenses (contract-and-simplicity, dse-closure, harness-rsi, system-rewrite)
 ├── agents/                    # 21 role contracts separated by stance and tool authority
 ├── agents.yaml                # Role-to-slot and thinking-budget assignments
 ├── models.yaml                # Six semantic model capability slots
