@@ -94,7 +94,7 @@ Prompt instructions should never be used to simulate an access-control list or a
 Context windows degrade long before they hit their nominal token ceiling. The harness treats context attention as a scarce resource:
 
 - **Structured Working Memory (`Nunc`)**: Both parent sessions and subagents load `pi-nunc` (`pi/larva/subagent-runtime.json`). Long-lived constraints and progress live in explicit, revision-checked memory slots while stale tool outputs are compacted deterministically.
-- **Clean-Context Subagents**: Heavy exploration, implementation tracks, and adversarial audits run in isolated `larva_subagent` child sessions. Only distilled findings or committed diffs return to the coordinating parent, supervised via push callbacks and horizon-sized dead-man timers (`reminder.ts`) rather than busy-polling.
+- **Clean-Context Subagents**: Heavy exploration, implementation tracks, and adversarial audits run in isolated `larva_subagent` child sessions. Only distilled findings or committed diffs return to the coordinating parent, supervised via push callbacks and horizon-sized dead-man timers (`reminder.ts`) rather than busy-polling. Pending reminders and monotonic `reminder-N` IDs survive `/reload` across extension runtime replacements while cancelling cleanly on exit, `/new`, `/resume`, and `/fork`.
 - **Empirical Self-Improvement (`harness-rsi`)**: Changes to the harness itself—prompts, skills, roles, or guardrails—are gated on minimum-description-length orthogonality and 3-way blind benchmarks on real multi-file repositories against both vanilla Pi and the current baseline.
 
 ---
