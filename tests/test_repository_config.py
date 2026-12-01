@@ -199,6 +199,8 @@ def test_bounded_entropy_prompt_caps_and_dse_conservation_contracts() -> None:
     assert r"\partial \mathcal{S}_{\text{vendor-private}}" in global_text
     assert "Pareto" in global_text
     assert "bespoke sub-engines" in global_text
+    assert "no semantic conflation" in global_text
+    assert r"\mathcal{A}_{\text{persisted/peer}}^{(t-1)}" in global_text
 
     cas_path = ROOT / "skills" / "contract-and-simplicity" / "SKILL.md"
     cas_text = cas_path.read_text()

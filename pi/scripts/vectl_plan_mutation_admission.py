@@ -88,6 +88,88 @@ _NO_REPO_CHANGE_RE = re.compile(
     r"^\s*repo_change_policy\s*:\s*no_repo_change\s*$", re.MULTILINE
 )
 _STEP_TYPE_GATE_RE = re.compile(r"^\s*step_type\s*:\s*gate\s*$", re.MULTILINE)
+_ALLOWED_PATHS_INLINE_RE = re.compile(r"allowed_paths\s*:\s*\[([^\]]+)\]")
+_ALLOWED_PATHS_BLOCK_RE = re.compile(r"allowed_paths\s*:\s*\n((?:\s*-\s*[^\n]+\n?)+)")
+_NON_PROD_SOURCE_SUFFIXES = (
+    ".md", ".mdx", ".rst", ".txt", ".json", ".toml", ".yaml", ".yml", ".lock", ".png", ".svg",
+)
+
+
+def _concrete_mutable_prod_files(step: dict[str, Any]) -> set[str]:
+    desc = step.get("description")
+    if not isinstance(desc, str) or not desc:
+        return set()
+    raw_items: list[str] = []
+    for match in _ALLOWED_PATHS_INLINE_RE.finditer(desc):
+        raw_items.extend(match.group(1).split(","))
+    for match in _ALLOWED_PATHS_BLOCK_RE.finditer(desc):
+        for line in match.group(1).splitlines():
+            raw_items.append(re.sub(r"^\s*-\s*", "", line))
+    result: set[str] = set()
+    for raw in raw_items:
+        norm = raw.strip().strip("'\"` ").replace("\\", "/").lstrip("./")
+        if not norm or norm.endswith("/") or any(ch in norm for ch in "*?[]{}<>"):
+            continue
+        low = norm.lower()
+        name = low.rsplit("/", 1)[-1]
+        if "." not in name or low.endswith(_NON_PROD_SOURCE_SUFFIXES):
+            continue
+        if (
+            low.startswith(("tests/", "test/", "e2e/", "docs/", "doc/", "site/", "examples/", "benchmarks/"))
+            or "/tests/" in low
+            or "/test/" in low
+            or "/e2e/" in low
+            or name == "conftest.py"
+            or name.startswith("test_")
+            or any(tok in name for tok in ("_test.", ".test.", ".spec."))
+        ):
+            continue
+        result.add(norm)
+    return result
+
+
+def _concurrent_prod_file_collisions(
+    phase_id: str, steps: list[dict[str, Any]]
+) -> dict[tuple[str, str], list[str]]:
+    refs = _phase_step_index_map(phase_id, steps)
+    adj: dict[int, set[int]] = {i: set() for i in range(len(steps))}
+    for idx, step in enumerate(steps):
+        raw_deps = step.get("depends_on")
+        if isinstance(raw_deps, list):
+            for dep in raw_deps:
+                if isinstance(dep, str) and dep in refs:
+                    adj[refs[dep]].add(idx)
+    reachable: dict[int, set[int]] = {}
+    for i in range(len(steps)):
+        seen: set[int] = set()
+        stack = list(adj[i])
+        while stack:
+            cur = stack.pop()
+            if cur not in seen:
+                seen.add(cur)
+                stack.extend(adj[cur])
+        reachable[i] = seen
+
+    live_writable: list[tuple[int, str, set[str]]] = []
+    for idx, step in enumerate(steps):
+        if step.get("status") in _IMMUTABLE_STATUSES or not _is_writable_step(step):
+            continue
+        prod_files = _concrete_mutable_prod_files(step)
+        if prod_files:
+            live_writable.append((idx, str(step["id"]), prod_files))
+
+    collisions: dict[tuple[str, str], list[str]] = {}
+    for pos_a in range(len(live_writable)):
+        idx_a, id_a, files_a = live_writable[pos_a]
+        for pos_b in range(pos_a + 1, len(live_writable)):
+            idx_b, id_b, files_b = live_writable[pos_b]
+            if idx_b in reachable[idx_a] or idx_a in reachable[idx_b]:
+                continue
+            shared = sorted(files_a & files_b)
+            if shared:
+                pair = (id_a, id_b) if id_a <= id_b else (id_b, id_a)
+                collisions[pair] = shared
+    return collisions
 
 
 class AdmissionRejected(ValueError):
@@ -370,8 +452,18 @@ def _validate_phase_repair_fuse(
         if isinstance(s, dict) and isinstance(s.get("id"), str)
     ]
 
-    # Always validate candidate depends_on structure and acyclicity on active phases.
+    # Always validate candidate depends_on structure, acyclicity, and disjoint concurrent production files.
     cand_whole_depth = _writable_dag_depth(phase_id, cand_steps, strict_validation=True)
+    cand_collisions = _concurrent_prod_file_collisions(phase_id, cand_steps)
+    if cand_collisions:
+        base_collisions = _concurrent_prod_file_collisions(phase_id, base_steps)
+        for pair, shared in sorted(cand_collisions.items()):
+            if pair not in base_collisions:
+                reasons.append(
+                    f"phase {phase_id!r} schedules concurrent writable steps {pair[0]!r} and {pair[1]!r} "
+                    f"with overlapping production allowed_paths {shared[:4]}; serialize via depends_on "
+                    "or extract shared substrate changes into an upstream Wave 1 step"
+                )
     base_whole_depth = _writable_dag_depth(phase_id, base_steps, strict_validation=False)
 
     # Whole-phase writable chain fuse applies once an existing phase already has completed work

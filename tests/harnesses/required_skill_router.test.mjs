@@ -120,3 +120,39 @@ test("required-skill-router-status command works without probe logging", async (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("blind-tester Gamma_5 barrier mechanically blocks internal implementation source while allowing public docs, schemas, and tests", async () => {
+  const handlers = new Map();
+  router({ on: (name, handler) => handlers.set(name, handler), registerCommand() {} });
+  const sys = "Header\n<!-- larva-spec: blind-tester@sha256:0123456789abcdef -->\n# Blind Tester";
+  const ctx = { getSystemPrompt: () => sys, sessionManager: { getBranch: () => [] } };
+  await handlers.get("before_agent_start")({ prompt: "Verify CLI flags", systemPrompt: sys }, ctx);
+  const call = (toolName, input) => handlers.get("tool_call")({ toolName, input }, ctx);
+
+  for (const blocked of [
+    ["read", { path: "src/core/auth.rs" }],
+    ["read", { path: "crates/cito-native/src/core/cli.rs" }],
+    ["grep", { path: "dlt_platform/mcp/service.py", pattern: "def " }],
+    ["find", { path: ".", pattern: "*.py" }],
+    ["mcp__tela__codegraph_explore", { query: "HubClient" }],
+    ["write", { path: "src/backdoor.py", content: "x" }],
+    ["codemode", { code: 'return await tools.read({ path: "src/secret.ts", offset: 1, limit: 20 });' }],
+  ]) {
+    const res = await call(blocked[0], blocked[1]);
+    assert.equal(res?.block, true, `expected block for ${blocked[0]} ${JSON.stringify(blocked[1])}`);
+  }
+
+  for (const allowed of [
+    ["read", { path: "README.md" }],
+    ["read", { path: "docs/DESIGN.md" }],
+    ["read", { path: "schemas/api.json" }],
+    ["read", { path: "include/public.h" }],
+    ["read", { path: "tests/test_cli.py" }],
+    ["grep", { path: "docs", pattern: "flag" }],
+    ["write", { path: "tests/test_blackbox_cli.py", content: "def test_cli(): pass" }],
+    ["write", { path: "/tmp/larva-agent-artifacts/run-1/probe.py", content: "print(1)" }],
+    ["bash", { command: "pytest -q tests/test_cli.py" }],
+  ]) {
+    assert.equal(await call(allowed[0], allowed[1]), undefined, `expected allow for ${allowed[0]} ${JSON.stringify(allowed[1])}`);
+  }
+});

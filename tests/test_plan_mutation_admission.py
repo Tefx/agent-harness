@@ -635,3 +635,57 @@ def test_post_gate_fuse_preserves_recovery_on_cyclic_or_over_limit_bases_and_rej
     _, verdict_grandfathered, _, _, _ = _run_adapter(tmp_path, over_base, over_cand)
     assert verdict_grandfathered["decision"] == "approve", verdict_grandfathered
 
+
+def test_concurrent_writable_steps_with_overlapping_prod_allowed_paths_rejected_unless_serialized_or_done(
+    tmp_path: Path,
+) -> None:
+    base = {
+        "version": 1,
+        "project": "collision-fixture",
+        "phases": [{"id": "v85", "status": "pending", "steps": []}],
+    }
+    colliding = {
+        "version": 1,
+        "project": "collision-fixture",
+        "phases": [
+            {
+                "id": "v85",
+                "status": "pending",
+                "steps": [
+                    {
+                        "id": "track-2a",
+                        "status": "pending",
+                        "agent": "software-engineer",
+                        "description": 'step_type: implementation\nrepo_change_policy: modifies_repo\nallowed_paths: ["crates/core/daemon/http_actions.rs", "docs/DESIGN.md", "tests/test_a.rs"]',
+                    },
+                    {
+                        "id": "track-2b",
+                        "status": "pending",
+                        "agent": "software-engineer",
+                        "description": 'step_type: implementation\nrepo_change_policy: modifies_repo\nallowed_paths:\n  - crates/core/daemon/http_actions.rs\n  - tests/test_b.rs',
+                    },
+                ],
+            }
+        ],
+    }
+    _, verdict_bad, _, _, _ = _run_adapter(tmp_path, base, colliding)
+    assert verdict_bad["decision"] == "reject"
+    assert "http_actions.rs" in verdict_bad["reason"]
+
+    # Adding depends_on serializes the wave and approves cleanly.
+    serialized = yaml.safe_load(yaml.safe_dump(colliding))
+    serialized["phases"][0]["steps"][1]["depends_on"] = ["track-2a"]
+    _, verdict_serial, _, _, _ = _run_adapter(tmp_path, base, serialized)
+    assert verdict_serial["decision"] == "approve", verdict_serial
+
+    # When track-2a is already done, appending a pending post-gate repair touching the same file without depends_on is allowed.
+    done_base = yaml.safe_load(yaml.safe_dump(colliding))
+    done_base["phases"][0]["status"] = "in_progress"
+    done_base["phases"][0]["steps"] = [done_base["phases"][0]["steps"][0]]
+    done_base["phases"][0]["steps"][0]["status"] = "done"
+    post_repair = yaml.safe_load(yaml.safe_dump(colliding))
+    post_repair["phases"][0]["status"] = "in_progress"
+    post_repair["phases"][0]["steps"][0]["status"] = "done"
+    _, verdict_post_done, _, _, _ = _run_adapter(tmp_path, done_base, post_repair)
+    assert verdict_post_done["decision"] == "approve", verdict_post_done
+

@@ -19,6 +19,98 @@ const INVAR_WRITE_TOOLS = new Set([
   "invar_doc_insert",
   "invar_doc_delete",
 ]);
+const BLIND_TESTER_SPEC_RE = /<!--\s*larva-spec:\s*blind-tester@/i;
+const BLIND_ALLOWED_DOC_EXT_RE = /\.(?:md|mdx|rst|txt|json|yaml|yml|toml|proto|graphql|sql|d\.ts|h|hpp)$/i;
+
+export function isBlindTesterSystemPrompt(systemPrompt: string): boolean {
+  return BLIND_TESTER_SPEC_RE.test(String(systemPrompt || ""));
+}
+
+export function isAllowedBlindTesterPath(rawPath: string, mode: "read" | "search" | "write" = "read"): boolean {
+  const norm = String(rawPath || "").trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!norm || norm === ".") return false;
+  if (
+    norm.startsWith("/tmp/") ||
+    norm.startsWith("/private/tmp/") ||
+    norm.startsWith("/var/folders/") ||
+    norm.includes("/.pi/") ||
+    norm.includes("/.larva/") ||
+    norm.includes("/skills/")
+  ) {
+    return mode !== "write" || norm.startsWith("/tmp/") || norm.startsWith("/private/tmp/") || norm.startsWith("/var/folders/");
+  }
+  const low = norm.toLowerCase();
+  const base = low.split("/").pop() || "";
+  const inTestTree =
+    low === "tests" || low === "test" || low === "e2e" || low === "spec" || low === "specs" ||
+    low.startsWith("tests/") || low.startsWith("test/") || low.startsWith("e2e/") || low.startsWith("spec/") || low.startsWith("specs/") ||
+    low.includes("/tests/") || low.includes("/test/") || low.includes("/e2e/") ||
+    base === "conftest.py" || base.startsWith("test_") || base.includes(".test.") || base.includes("_test.") || base.includes(".spec.");
+  if (inTestTree) return true;
+  if (mode === "write") return false;
+  if (
+    low === "docs" || low === "doc" || low === "schemas" || low === "schema" || low === "include" ||
+    low.startsWith("docs/") || low.startsWith("doc/") || low.startsWith("schemas/") || low.startsWith("schema/") || low.startsWith("include/")
+  ) {
+    return true;
+  }
+  if (BLIND_ALLOWED_DOC_EXT_RE.test(base) || /^(?:readme|license|makefile|dockerfile|justfile)/i.test(base)) {
+    return !low.startsWith("src/") && !low.includes("/src/");
+  }
+  return false;
+}
+
+export function shouldBlockBlindTesterToolCall(toolName: string, input: unknown): { block: boolean; reason?: string } {
+  const record = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  if (toolName === "mcp__tela__codegraph_explore" || toolName === "codegraph_explore") {
+    return {
+      block: true,
+      reason: "Blocked by blind-tester (Gamma_5) information barrier: codegraph_explore exposes internal implementation bodies. Use public docs, schemas, --help, or tests/**.",
+    };
+  }
+  if (toolName === "read" || toolName === "grep" || toolName === "find") {
+    const rawPath = String(record.path ?? "");
+    const mode = toolName === "read" ? "read" : "search";
+    if (!isAllowedBlindTesterPath(rawPath, mode)) {
+      return {
+        block: true,
+        reason: `Blocked by blind-tester (Gamma_5) information barrier: ${toolName} on ${rawPath || "."} may expose internal implementation source. Scope reads/searches to docs/**, README/SPEC/DESIGN, schemas/**, or tests/**.`,
+      };
+    }
+    return { block: false };
+  }
+  if (toolName === "edit" || toolName === "write") {
+    const rawPath = String(record.path ?? "");
+    if (!isAllowedBlindTesterPath(rawPath, "write")) {
+      return {
+        block: true,
+        reason: `Blocked by blind-tester (Gamma_5) information barrier: writable Clean-Room TDD may only modify tests/** or /tmp/** (got ${rawPath || "(empty)"}).`,
+      };
+    }
+    return { block: false };
+  }
+  if (toolName === "codemode") {
+    const code = String(record.code ?? "");
+    if (/\btools\.(?:mcp__tela__)?codegraph_explore\s*\(/.test(code)) {
+      return {
+        block: true,
+        reason: "Blocked by blind-tester (Gamma_5) information barrier: codegraph_explore is forbidden in codemode.",
+      };
+    }
+    for (const match of code.matchAll(/\btools\.(read|grep|find|edit|write)\s*\(\s*\{[^}]*\bpath\s*:\s*["'`]([^"'`]+)["'`]/g)) {
+      const subTool = match[1];
+      const subPath = match[2] ?? "";
+      const mode = subTool === "edit" || subTool === "write" ? "write" : subTool === "read" ? "read" : "search";
+      if (!isAllowedBlindTesterPath(subPath, mode)) {
+        return {
+          block: true,
+          reason: `Blocked by blind-tester (Gamma_5) information barrier: codemode ${subTool} on ${subPath} is forbidden.`,
+        };
+      }
+    }
+  }
+  return { block: false };
+}
 const SKILL_EQUIVALENCE_GROUPS: ReadonlyArray<ReadonlySet<string>> = [
   new Set([
     "contract-and-simplicity",
@@ -215,6 +307,7 @@ function recoverLoadedSkillsFromSession(ctx: unknown, candidateNames: string[], 
 export default function requiredSkillRouter(pi: ExtensionAPI) {
   const activeRequiredSkills = new Set<string>();
   const loadedRequiredSkills = new Set<string>();
+  let blindTesterActive = false;
 
   const statusCommand: Parameters<ExtensionAPI["registerCommand"]>[1] = {
     description: "Report Required Skill Router discovery status",
@@ -230,10 +323,12 @@ export default function requiredSkillRouter(pi: ExtensionAPI) {
     if (event.reason === "new") {
       activeRequiredSkills.clear();
       loadedRequiredSkills.clear();
+      blindTesterActive = false;
     }
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
+    blindTesterActive = isBlindTesterSystemPrompt(event.systemPrompt);
     const promptText =
       "prompt" in event && typeof event.prompt === "string"
         ? event.prompt
@@ -264,7 +359,14 @@ export default function requiredSkillRouter(pi: ExtensionAPI) {
     };
   });
 
-  pi.on("tool_call", async (event) => {
+  pi.on("tool_call", async (event, ctx) => {
+    const effectiveBlindTester = blindTesterActive || isBlindTesterSystemPrompt(ctx?.getSystemPrompt?.() ?? "");
+    if (effectiveBlindTester) {
+      const blindVerdict = shouldBlockBlindTesterToolCall(event.toolName, event.input);
+      if (blindVerdict.block) {
+        return { block: true, reason: blindVerdict.reason ?? "Blocked by blind-tester information barrier." };
+      }
+    }
     if (activeRequiredSkills.size === 0) return;
 
     if (event.toolName === "read") {

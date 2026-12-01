@@ -79,9 +79,9 @@ Prompt instructions should never be used to simulate an access-control list or a
 
 | Component | Enforced Invariant |
 |---|---|
-| `vectl_plan_mutation_admission.py` | Invoked by Vectl before any plan write commits. Rejects modifications to `done`, `completed`, `skipped`, or `rejected` steps/phases, blocks assignments to retired role IDs, and enforces a position-independent post-gate repair safety fuse against runaway remediation loops. |
+| `vectl_plan_mutation_admission.py` | Invoked by Vectl before any plan write commits. Rejects modifications to `done`, `completed`, `skipped`, or `rejected` steps/phases, blocks assignments to retired role IDs, rejects concurrent unordered writable steps declaring overlapping production files in `allowed_paths`, and enforces a position-independent post-gate repair safety fuse against runaway remediation loops. |
 | `sync_larva.py` (`tool-policy.json`) | Compiles frontmatter `tools` declarations into Larva runtime policies so read-only auditors, architects, and planners do not hold file-mutation tools. |
-| `required-skill-router` | Intercepts tasks carrying `[REQUIRES_SKILL: ...]` or `required_skills` metadata and blocks `edit`, `write`, and mutating shell commands until the session has read the required `SKILL.md`. |
+| `required-skill-router` | Intercepts tasks carrying `[REQUIRES_SKILL: ...]` or `required_skills` metadata to block mutating calls until the required `SKILL.md` is read, and mechanically enforces `blind-tester`'s ($\Gamma_5$) black-box information barrier against reading internal implementation sources. |
 | `provider-resilience` | Normalizes cross-model reasoning signatures on context switches, strips streamed role-boundary artifacts before persistence, and automatically steps down reasoning effort on empty token-limit responses. |
 | `review_report_validator.py` | Validates structured `verifier.report.v2` and `gate.report.v2` payloads so phase gates settle on schema-checked, commit-bound evidence. |
 
