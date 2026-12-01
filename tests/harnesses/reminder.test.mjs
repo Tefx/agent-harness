@@ -20,11 +20,12 @@ const jiti = createJiti(import.meta.url, {
 const { default: reminder } = await jiti.import(fileURLToPath(new URL("../../pi/extensions/reminder.ts", import.meta.url)));
 const { AgentSession } = await import(pathToFileURL(resolve(root, "dist/core/agent-session.js")));
 
-function setup(streaming = false) {
+function createRuntime({ streaming = false, ctx, onSendAfterShutdown = null } = {}) {
   const events = new Map();
   const started = [];
   const steered = [];
   const deliveries = [];
+  let invalidated = false;
   const host = {
     isStreaming: streaming,
     agent: { steer: (message) => steered.push(message) },
@@ -34,17 +35,37 @@ function setup(streaming = false) {
   const tools = new Map();
   const commands = new Map();
   const statuses = [];
-  const ctx = { hasUI: true, ui: { setStatus: (...args) => statuses.push(args) } };
+  const effectiveCtx = ctx ?? { hasUI: true, ui: { setStatus: (...args) => statuses.push(args) } };
   reminder({
     on: (name, handler) => events.set(name, handler),
     registerTool: (definition) => tools.set(definition.name, definition),
     registerCommand: (name, definition) => commands.set(name, definition),
     sendMessage: (message, options) => {
+      if (invalidated) {
+        if (onSendAfterShutdown) onSendAfterShutdown(message);
+        throw new Error("Stale invalidated runtime sendMessage called after shutdown");
+      }
       deliveries.push(AgentSession.prototype.sendCustomMessage.call(host, message, options));
     },
   });
-  events.get("session_start")({}, ctx);
-  return { tool: tools.get("schedule_reminder"), tools, commands, events, started, steered, deliveries, statuses, ctx };
+  return {
+    tool: tools.get("schedule_reminder"),
+    tools,
+    commands,
+    events,
+    started,
+    steered,
+    deliveries,
+    statuses,
+    ctx: effectiveCtx,
+    invalidate: () => { invalidated = true; },
+  };
+}
+
+function setup(streaming = false) {
+  const runtime = createRuntime({ streaming });
+  runtime.events.get("session_start")({ reason: "startup" }, runtime.ctx);
+  return runtime;
 }
 
 const schedule = (s, delay_seconds = 1, message = "check task", signal) =>
@@ -85,17 +106,145 @@ test("busy host receives steering; multiple reminders remain independent", async
 });
 
 for (const reason of ["quit", "reload", "new", "resume", "fork"]) {
-  test(`shutdown (${reason}) cancels every pending reminder`, async (t) => {
+  test(`shutdown (${reason}) clears outgoing runtime timers cleanly`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const s = setup();
     await schedule(s, 1);
     await schedule(s, 2);
     s.events.get("session_shutdown")({ reason });
     s.events.get("session_shutdown")({ reason });
+    s.invalidate();
     t.mock.timers.tick(10000);
     assert.equal(s.deliveries.length, 0);
   });
 }
+
+test("reload preserves pending reminders, UI cancellations, and monotonic IDs on replacement runtime", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.mock.timers.setTime(1_700_000_000_000);
+  const statuses = [];
+  let branch = [];
+  const sharedCtx = {
+    hasUI: true,
+    ui: { setStatus: (...args) => statuses.push(args) },
+    sessionManager: {
+      getSessionId: () => "session-reload-1",
+      getBranch: () => branch,
+    },
+  };
+
+  const r1 = createRuntime({ ctx: sharedCtx });
+  r1.events.get("session_start")({ reason: "startup" }, sharedCtx);
+  const first = await schedule(r1, 5, "ui-cancelled");
+  const second = await schedule(r1, 15, "survives-reload");
+  assert.equal(first.details.id, "reminder-1");
+  assert.equal(second.details.id, "reminder-2");
+
+  // Simulate historical branch containing both scheduled reminders while reminder-1 is cancelled via /reminders UI
+  branch = [
+    { type: "message", message: { role: "assistant", content: [
+      { type: "toolCall", id: "c1", name: "schedule_reminder", arguments: { delay_seconds: 5, message: "ui-cancelled" } },
+      { type: "toolCall", id: "c2", name: "schedule_reminder", arguments: { delay_seconds: 15, message: "survives-reload" } },
+    ] } },
+    { type: "message", message: { role: "toolResult", toolCallId: "c1", toolName: "schedule_reminder", details: first.details, isError: false } },
+    { type: "message", message: { role: "toolResult", toolCallId: "c2", toolName: "schedule_reminder", details: second.details, isError: false } },
+  ];
+  const p = await panel(r1);
+  p.component.render(80);
+  p.component.handleInput("\r"); // select reminder-1
+  p.component.handleInput("\r"); // confirm cancel reminder-1 in UI
+  p.component.handleInput("\x1b");
+  await p.completion;
+
+  t.mock.timers.tick(6000); // t = +6s (9s remaining on reminder-2)
+  // Double shutdown exercises idempotence before replacement runtime starts
+  r1.events.get("session_shutdown")({ reason: "reload" }, sharedCtx);
+  r1.events.get("session_shutdown")({ reason: "reload" }, sharedCtx);
+  r1.invalidate();
+
+  const r2 = createRuntime({ ctx: sharedCtx });
+  r2.events.get("session_start")({ reason: "reload" }, sharedCtx);
+  assert.equal(statuses.at(-1)[1], "⏰ 1");
+  const listAfter = (await r2.tools.get("list_reminders").execute()).details.reminders;
+  assert.deepEqual(listAfter.map((x) => x.id), ["reminder-2"]);
+
+  // Next scheduled reminder continues monotonically at reminder-3 instead of colliding with reminder-1
+  const third = await schedule(r2, 20, "after-reload");
+  assert.equal(third.details.id, "reminder-3");
+
+  t.mock.timers.tick(9000); // t = +15s -> reminder-2 delivers on r2, not invalidated r1
+  await Promise.all(r2.deliveries);
+  assert.equal(r1.started.length, 0);
+  assert.equal(r2.started.length, 1);
+  assert.match(r2.started[0].content, /survives-reload/);
+
+  // Non-reload session switch ('new') discards remaining pending reminders and does not carry stash into blank session
+  r2.events.get("session_shutdown")({ reason: "new" }, sharedCtx);
+  r2.invalidate();
+  const blankCtx = {
+    hasUI: true,
+    ui: { setStatus: (...args) => statuses.push(args) },
+    sessionManager: { getSessionId: () => "session-blank-2", getBranch: () => [] },
+  };
+  const r3 = createRuntime({ ctx: blankCtx });
+  r3.events.get("session_start")({ reason: "new" }, blankCtx);
+  assert.deepEqual((await r3.tools.get("list_reminders").execute()).details.reminders, []);
+});
+
+test("legacy upgrade reload reconstructs live branch reminders without resurrecting fired, cancelled, or expired ones", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const now = 1_700_000_100_000;
+  t.mock.timers.setTime(now);
+  const statuses = [];
+  const dueAncient = new Date(now - 60_000).toISOString();
+  const dueFired = new Date(now + 30_000).toISOString();
+  const dueCancelled = new Date(now + 40_000).toISOString();
+  const dueLive = new Date(now + 120_000).toISOString();
+  const ctx = {
+    hasUI: true,
+    ui: { setStatus: (...args) => statuses.push(args) },
+    sessionManager: {
+      getSessionId: () => "session-legacy-upgrade",
+      getBranch: () => [
+        // Historical duplicate reminder-1 cancelled earlier, then later reminder-1 re-created after an old reload:
+        { type: "message", message: { role: "assistant", content: [
+          { type: "toolCall", id: "old1", name: "schedule_reminder", arguments: { delay_seconds: 10, message: "old-cancelled" } },
+        ] } },
+        { type: "message", message: { role: "toolResult", toolCallId: "old1", toolName: "schedule_reminder", details: { id: "reminder-1", dueAt: dueAncient }, isError: false } },
+        { type: "message", message: { role: "toolResult", toolCallId: "old1c", toolName: "cancel_reminder", details: { id: "reminder-1", cancelled: true }, isError: false } },
+        // Expired unrecorded reminder (e.g. old reload/UI cancel long ago) -> ignored by grace window:
+        { type: "message", message: { role: "assistant", content: [
+          { type: "toolCall", id: "exp", name: "schedule_reminder", arguments: { delay_seconds: 10, message: "ancient-expired" } },
+          { type: "toolCall", id: "fir", name: "schedule_reminder", arguments: { delay_seconds: 30, message: "already-fired" } },
+          { type: "toolCall", id: "can", name: "schedule_reminder", arguments: { delay_seconds: 40, message: "tool-cancelled" } },
+          { type: "toolCall", id: "liv", name: "schedule_reminder", arguments: { delay_seconds: 120, message: "live-horizon-guard" } },
+        ] } },
+        { type: "message", message: { role: "toolResult", toolCallId: "exp", toolName: "schedule_reminder", details: { id: "reminder-12", dueAt: dueAncient }, isError: false } },
+        { type: "message", message: { role: "toolResult", toolCallId: "fir", toolName: "schedule_reminder", details: { id: "reminder-75", dueAt: dueFired }, isError: false } },
+        { type: "custom_message", customType: "reminder", content: `[TIMER_EVENT] ${JSON.stringify({ id: "reminder-75", due: dueFired, note: "already-fired" })}` },
+        { type: "message", message: { role: "toolResult", toolCallId: "can", toolName: "schedule_reminder", details: { id: "reminder-76", dueAt: dueCancelled }, isError: false } },
+        { type: "message", message: { role: "toolResult", toolCallId: "canc", toolName: "cancel_reminder", details: { id: "reminder-76", cancelled: true }, isError: false } },
+        { type: "message", message: { role: "toolResult", toolCallId: "liv", toolName: "schedule_reminder", details: { id: "reminder-77", dueAt: dueLive }, isError: false } },
+      ],
+    },
+  };
+
+  // No prior putReloadSnapshot (simulates first /reload upgrading from old reminder.ts -> new reminder.ts)
+  const r = createRuntime({ ctx });
+  r.events.get("session_start")({ reason: "reload" }, ctx);
+  assert.equal(statuses.at(-1)[1], "⏰ 1");
+  const restored = (await r.tools.get("list_reminders").execute()).details.reminders;
+  assert.deepEqual(restored, [{ id: "reminder-77", dueAt: dueLive, message: "live-horizon-guard" }]);
+
+  const next = await schedule(r, 60, "monotonic-78");
+  assert.equal(next.details.id, "reminder-78");
+
+  t.mock.timers.tick(120_000);
+  await Promise.all(r.deliveries);
+  assert.equal(r.started.length, 2);
+  assert.match(r.started[1].content, /live-horizon-guard/);
+  r.events.get("session_shutdown")({ reason: "quit" }, ctx);
+});
 
 test("invalid inputs and cancelled scheduling create no timer", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

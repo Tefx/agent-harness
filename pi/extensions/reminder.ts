@@ -2,15 +2,148 @@ import { truncateHead, type ExtensionAPI, type ExtensionContext } from "@earendi
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
-// Session-local, one-shot reminders. Reloading or leaving the session cancels them.
+// Session-local, one-shot reminders. Pending reminders survive /reload; leaving the session cancels them.
+type PendingReminder = { id: string; dueAt: string; message: string };
+type ReloadSnapshot = { nextId: number; pending: PendingReminder[] };
+type ReloadStash = {
+  bySessionId: Map<string, ReloadSnapshot>;
+  byUi: WeakMap<object, ReloadSnapshot>;
+};
+
+const RELOAD_STASH_SYMBOL = Symbol.for("pi.reminder.reload-stash");
+const TIMER_EVENT_PREFIX = "[TIMER_EVENT] ";
+const MAX_TIMEOUT_MS = 2_147_483_647;
+const LEGACY_RELOAD_GRACE_MS = 5_000;
+
+function getReloadStash(): ReloadStash {
+  const host = globalThis as typeof globalThis & { [RELOAD_STASH_SYMBOL]?: ReloadStash };
+  host[RELOAD_STASH_SYMBOL] ??= { bySessionId: new Map(), byUi: new WeakMap() };
+  return host[RELOAD_STASH_SYMBOL];
+}
+
+function parseReminderSeq(id: unknown): number {
+  const match = typeof id === "string" ? /^reminder-(\d+)$/.exec(id) : null;
+  const seq = match ? Number(match[1]) : 0;
+  return Number.isSafeInteger(seq) && seq > 0 ? seq : 0;
+}
+
+function putReloadSnapshot(ctx: ExtensionContext | undefined, snapshot: ReloadSnapshot): void {
+  const stash = getReloadStash();
+  const sessionId = ctx?.sessionManager?.getSessionId?.();
+  if (typeof sessionId === "string" && sessionId.length > 0) {
+    stash.bySessionId.set(sessionId, snapshot);
+    return;
+  }
+  if (ctx?.ui && typeof ctx.ui === "object") {
+    stash.byUi.set(ctx.ui, snapshot);
+  }
+}
+
+function takeReloadSnapshot(ctx: ExtensionContext | undefined): ReloadSnapshot | undefined {
+  const stash = getReloadStash();
+  const sessionId = ctx?.sessionManager?.getSessionId?.();
+  if (typeof sessionId === "string" && sessionId.length > 0) {
+    const snapshot = stash.bySessionId.get(sessionId);
+    stash.bySessionId.delete(sessionId);
+    return snapshot;
+  }
+  if (ctx?.ui && typeof ctx.ui === "object") {
+    const snapshot = stash.byUi.get(ctx.ui);
+    stash.byUi.delete(ctx.ui);
+    return snapshot;
+  }
+  return undefined;
+}
+
+function extractCustomReminderId(content: unknown): string | undefined {
+  const text = typeof content === "string"
+    ? content
+    : Array.isArray(content)
+      ? content
+          .filter((item): item is { type: string; text: string } =>
+            Boolean(item && typeof item === "object" && (item as { type?: unknown }).type === "text" && typeof (item as { text?: unknown }).text === "string"))
+          .map((item) => item.text)
+          .join("\n")
+      : "";
+  if (!text.startsWith(TIMER_EVENT_PREFIX)) return undefined;
+  try {
+    const parsed = JSON.parse(text.slice(TIMER_EVENT_PREFIX.length)) as { id?: unknown };
+    return typeof parsed?.id === "string" ? parsed.id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function replayBranchReminders(ctx: ExtensionContext | undefined, nowMs: number): ReloadSnapshot {
+  const entries = ctx?.sessionManager?.getBranch?.();
+  if (!Array.isArray(entries)) return { nextId: 0, pending: [] };
+  const callMessages = new Map<string, string>();
+  const active = new Map<string, PendingReminder>();
+  let maxId = 0;
+
+  for (const raw of entries) {
+    if (!raw || typeof raw !== "object") continue;
+    const entry = raw as Record<string, unknown>;
+    if (entry.type === "custom_message" && entry.customType === "reminder") {
+      const firedId = extractCustomReminderId(entry.content);
+      if (firedId) {
+        maxId = Math.max(maxId, parseReminderSeq(firedId));
+        active.delete(firedId);
+      }
+      continue;
+    }
+    if (entry.type !== "message" || !entry.message || typeof entry.message !== "object") continue;
+    const msg = entry.message as Record<string, unknown>;
+    if (msg.role === "custom" && msg.customType === "reminder") {
+      const firedId = extractCustomReminderId(msg.content);
+      if (firedId) {
+        maxId = Math.max(maxId, parseReminderSeq(firedId));
+        active.delete(firedId);
+      }
+      continue;
+    }
+    if (msg.role === "assistant" && Array.isArray(msg.content)) {
+      for (const part of msg.content) {
+        if (!part || typeof part !== "object") continue;
+        const block = part as Record<string, unknown>;
+        if (block.type !== "toolCall" || block.name !== "schedule_reminder" || typeof block.id !== "string") continue;
+        const args = block.arguments as { message?: unknown } | undefined;
+        if (typeof args?.message === "string") callMessages.set(block.id, args.message);
+      }
+      continue;
+    }
+    if (msg.role !== "toolResult") continue;
+    const details = (msg.details && typeof msg.details === "object" ? msg.details : {}) as Record<string, unknown>;
+    if (msg.toolName === "schedule_reminder" && !msg.isError) {
+      const id = typeof details.id === "string" ? details.id : undefined;
+      const dueAt = typeof details.dueAt === "string" ? details.dueAt : undefined;
+      const message = typeof msg.toolCallId === "string" ? callMessages.get(msg.toolCallId) : undefined;
+      if (id) maxId = Math.max(maxId, parseReminderSeq(id));
+      if (id && dueAt && Number.isFinite(Date.parse(dueAt)) && typeof message === "string" && message.trim()) {
+        active.set(id, { id, dueAt, message });
+      }
+    } else if (msg.toolName === "cancel_reminder") {
+      const id = typeof details.id === "string" ? details.id : undefined;
+      if (id) maxId = Math.max(maxId, parseReminderSeq(id));
+      if (details.cancelled === true && id) active.delete(id);
+    }
+  }
+
+  const pending = [...active.values()]
+    .filter((item) => Date.parse(item.dueAt) >= nowMs - LEGACY_RELOAD_GRACE_MS)
+    .sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+  return { nextId: maxId, pending };
+}
+
 export default function (pi: ExtensionAPI) {
-  type Reminder = { id: string; dueAt: string; message: string; timer: ReturnType<typeof setTimeout> };
+  type Reminder = PendingReminder & { timer: ReturnType<typeof setTimeout> };
   const reminders = new Map<string, Reminder>();
   let nextId = 0;
+  let sessionActive = false;
   let context: ExtensionContext | undefined;
   let refreshPanel: (() => void) | undefined;
   let closePanel: (() => void) | undefined;
-  const list = () => [...reminders.values()]
+  const list = (): PendingReminder[] => [...reminders.values()]
     .sort((a, b) => a.dueAt.localeCompare(b.dueAt))
     .map(({ id, dueAt, message }) => ({ id, dueAt, message }));
   const time = (dueAt: string) => new Date(dueAt).toLocaleString("en-GB", { hour12: false });
@@ -19,6 +152,24 @@ export default function (pi: ExtensionAPI) {
     if (context?.hasUI) context.ui.setStatus("reminders", pending.length
       ? `⏰ ${pending.length}` : undefined);
     refreshPanel?.();
+  };
+  const arm = ({ id, dueAt, message }: PendingReminder, explicitDelayMs?: number) => {
+    const existing = reminders.get(id);
+    if (existing) clearTimeout(existing.timer);
+    const delayMs = explicitDelayMs ?? Math.min(MAX_TIMEOUT_MS, Math.max(0, Date.parse(dueAt) - Date.now()));
+    const timer = setTimeout(() => {
+      if (!reminders.delete(id)) return;
+      changed();
+      pi.sendMessage(
+        {
+          customType: "reminder",
+          content: `${TIMER_EVENT_PREFIX}${JSON.stringify({ id, due: dueAt, note: message })}`,
+          display: true,
+        },
+        { triggerTurn: true, deliverAs: "steer" },
+      );
+    }, delayMs);
+    reminders.set(id, { id, dueAt, message, timer });
   };
   const cancel = (id: string) => {
     const reminder = reminders.get(id);
@@ -29,10 +180,33 @@ export default function (pi: ExtensionAPI) {
     return true;
   };
 
-  pi.on("session_start", (_event, ctx) => { context = ctx; changed(); });
-  pi.on("session_shutdown", () => {
+  pi.on("session_start", (event, ctx) => {
+    context = ctx;
+    sessionActive = true;
     for (const reminder of reminders.values()) clearTimeout(reminder.timer);
     reminders.clear();
+    const stashed = takeReloadSnapshot(ctx);
+    const branch = replayBranchReminders(ctx, Date.now());
+    const restored = event?.reason === "reload" ? (stashed ? stashed.pending : branch.pending) : [];
+    nextId = Math.max(
+      stashed?.nextId ?? 0,
+      branch.nextId,
+      ...restored.map((item) => parseReminderSeq(item.id)),
+    );
+    for (const item of restored) arm(item);
+    changed();
+  });
+  pi.on("session_shutdown", (event, ctx) => {
+    const targetCtx = ctx ?? context;
+    const pending = list();
+    for (const reminder of reminders.values()) clearTimeout(reminder.timer);
+    reminders.clear();
+    if (event?.reason === "reload") {
+      if (sessionActive) putReloadSnapshot(targetCtx, { nextId, pending });
+    } else {
+      takeReloadSnapshot(targetCtx);
+    }
+    sessionActive = false;
     closePanel?.();
     refreshPanel = undefined;
     closePanel = undefined;
@@ -179,7 +353,7 @@ export default function (pi: ExtensionAPI) {
       "Schedule a one-shot reminder in the current live Pi session and return immediately. " +
       "When due, wake an idle agent or insert the reminder after the current turn's tools finish. " +
       "You may finish your response or keep working; do not poll or sleep to wait. " +
-      "Exit, reload, session switching, and fork cancel pending reminders. " +
+      "Pending reminders survive /reload; exit, session switching, and fork cancel them. " +
       "Sleep or a busy event loop may delay delivery. Maximum delay is 2147483 seconds.",
     parameters: Type.Object({
       delay_seconds: Type.Integer({ minimum: 1, maximum: 2147483 }),
@@ -196,19 +370,7 @@ export default function (pi: ExtensionAPI) {
 
       const id = `reminder-${++nextId}`;
       const dueAt = new Date(Date.now() + delay_seconds * 1000).toISOString();
-      const timer = setTimeout(() => {
-        if (!reminders.delete(id)) return;
-        changed();
-        pi.sendMessage(
-          {
-            customType: "reminder",
-            content: `[TIMER_EVENT] ${JSON.stringify({ id, due: dueAt, note: message })}`,
-            display: true,
-          },
-          { triggerTurn: true, deliverAs: "steer" },
-        );
-      }, delay_seconds * 1000);
-      reminders.set(id, { id, dueAt, message, timer });
+      arm({ id, dueAt, message }, delay_seconds * 1000);
       changed();
 
       return {
