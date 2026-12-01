@@ -483,3 +483,155 @@ def test_generated_mcp_tuple_is_complete_and_matches_adapter_bytes(tmp_path: Pat
     )
     assert env["VECTL_PLAN_ADMISSION_TIMEOUT_SECONDS"] == "30"
     assert ADAPTER.stat().st_mode & stat.S_IXUSR
+
+
+def _gated_phase_plan(repair_waves: int, *, interleave_observers: bool = False) -> dict[str, object]:
+    steps: list[dict[str, object]] = [
+        {"id": "p.impl", "status": "done", "agent": "software-engineer", "description": _description()},
+        {"id": "p.gate", "status": "pending", "agent": "gate-reviewer"},
+    ]
+    prev = "p.impl"
+    for w in range(1, repair_waves + 1):
+        fix_id = f"p.fix-w{w}"
+        steps.append(
+            {
+                "id": fix_id,
+                "status": "done" if w < repair_waves else "pending",
+                "agent": "frontend-engineer",
+                "depends_on": [prev],
+                "description": _description(),
+            }
+        )
+        prev = fix_id
+        if interleave_observers and w < repair_waves:
+            obs_id = f"p.obs-w{w}"
+            steps.append(
+                {
+                    "id": obs_id,
+                    "status": "done",
+                    "agent": "uiux-auditor",
+                    "depends_on": [fix_id],
+                }
+            )
+            prev = obs_id
+    steps[1]["depends_on"] = [prev]
+    return {
+        "version": 1,
+        "project": "fuse-fixture",
+        "phases": [{"id": "p", "name": "Phase P", "status": "in_progress", "steps": steps}],
+    }
+
+
+def test_post_gate_repair_fuse_allows_eight_waves_and_parallel_siblings_but_rejects_ninth(
+    tmp_path: Path,
+) -> None:
+    # 8 serial repair waves (even with parallel siblings at wave 8 and read-only blind-tester Mode A) pass.
+    base_7 = _gated_phase_plan(7)
+    cand_8 = _gated_phase_plan(8)
+    cand_8["phases"][0]["steps"].extend(  # type: ignore[index]
+        [
+            {
+                "id": "p.fix-w8-sibling",
+                "status": "pending",
+                "agent": "software-engineer",
+                "depends_on": ["p.fix-w7"],
+                "description": _description(),
+            },
+            {
+                "id": "p.blind-ro",
+                "status": "pending",
+                "agent": "blind-tester",
+                "depends_on": ["p.fix-w8"],
+                "description": "step_type: verification\nrepo_change_policy: no_repo_change\n",
+            },
+        ]
+    )
+    _, verdict_8, _, _, _ = _run_adapter(tmp_path, base_7, cand_8)
+    assert verdict_8["decision"] == "approve", verdict_8
+
+    # 9th serial repair wave (including interleaved read-only observers and prose-only 'no_repo_change' mentions) is rejected.
+    base_8 = _gated_phase_plan(8, interleave_observers=True)
+    for s in base_8["phases"][0]["steps"]:  # type: ignore[index]
+        if str(s["id"]).startswith("p.fix-"):
+            s["status"] = "done"
+    cand_9 = yaml.safe_load(yaml.safe_dump(base_8))
+    cand_9["phases"][0]["steps"].append(
+        {
+            "id": "fix-w9",
+            "status": "pending",
+            "agent": "blind-tester",
+            "depends_on": ["p.fix-w8"],
+            "description": "step_type: implementation\nrepo_change_policy: modifies_repo\nNote: do not confuse with repo_change_policy: no_repo_change in docs.",
+        }
+    )
+    _, verdict_9, _, _, _ = _run_adapter(tmp_path, base_8, cand_9)
+    assert verdict_9["decision"] == "reject"
+    assert "safety fuse" in verdict_9["reason"]
+
+
+def test_post_gate_fuse_blocks_gate_reappend_second_gate_and_pre_gate_insertion_bypasses(
+    tmp_path: Path,
+) -> None:
+    base_8 = _gated_phase_plan(8)
+    for s in base_8["phases"][0]["steps"]:  # type: ignore[index]
+        if str(s["id"]).startswith("p.fix-"):
+            s["status"] = "done"
+
+    # Bypass attempt 1: delete pending gate, append 9th repair, re-append gate at the very end.
+    reappended = yaml.safe_load(yaml.safe_dump(base_8))
+    steps = reappended["phases"][0]["steps"]
+    gate = steps.pop(1)
+    steps.append({"id": "p.fix-w9", "status": "pending", "agent": "software-engineer", "depends_on": ["p.fix-w8"]})
+    gate["depends_on"] = ["p.fix-w9"]
+    steps.append(gate)
+    _, verdict_reappend, _, _, _ = _run_adapter(tmp_path, base_8, reappended)
+    assert verdict_reappend["decision"] == "reject"
+    assert "safety fuse" in verdict_reappend["reason"]
+
+    # Bypass attempt 2: append a second gate2 followed by fix-w9, or insert fix-w9 before p.gate.
+    second_gate = yaml.safe_load(yaml.safe_dump(base_8))
+    second_gate["phases"][0]["steps"].extend(
+        [
+            {"id": "p.gate2", "status": "pending", "agent": "gate-reviewer", "depends_on": ["p.fix-w8"]},
+            {"id": "p.fix-w9", "status": "pending", "agent": "software-engineer", "depends_on": ["p.fix-w8"]},
+        ]
+    )
+    _, verdict_g2, _, _, _ = _run_adapter(tmp_path, base_8, second_gate)
+    assert verdict_g2["decision"] == "reject"
+
+    pre_insert = yaml.safe_load(yaml.safe_dump(base_8))
+    pre_insert["phases"][0]["steps"].insert(
+        1,
+        {"id": "p.fix-w9", "status": "pending", "agent": "software-engineer", "depends_on": ["p.fix-w8"]},
+    )
+    _, verdict_pre, _, _, _ = _run_adapter(tmp_path, base_8, pre_insert)
+    assert verdict_pre["decision"] == "reject"
+
+
+def test_post_gate_fuse_preserves_recovery_on_cyclic_or_over_limit_bases_and_rejects_new_cycles(
+    tmp_path: Path,
+) -> None:
+    # Candidate introducing a cycle is rejected cleanly.
+    base = _plan()
+    cyclic_cand = _plan()
+    cyclic_cand["phases"][1]["steps"].append(  # type: ignore[index]
+        {"id": "peer", "status": "pending", "agent": "executor", "depends_on": ["active"]}
+    )
+    _active(cyclic_cand)["depends_on"] = ["peer"]
+    _, verdict_cyc, _, _, _ = _run_adapter(tmp_path, base, cyclic_cand)
+    assert verdict_cyc["decision"] == "reject"
+    assert "dependency cycle" in verdict_cyc["reason"]
+
+    # Historical cyclic base recovering by deleting the cycle edge is approved.
+    _, verdict_recover, _, _, _ = _run_adapter(tmp_path, cyclic_cand, base)
+    assert verdict_recover["decision"] == "approve", verdict_recover
+
+    # Historical over-limit phase (e.g. 10 waves) can still add a new follow-up phase or edit pending metadata without deadlocking.
+    over_base = _gated_phase_plan(10)
+    over_cand = yaml.safe_load(yaml.safe_dump(over_base))
+    over_cand["phases"].append(
+        {"id": "p_followup", "status": "pending", "steps": [{"id": "s1", "status": "pending", "agent": "software-engineer"}]}
+    )
+    _, verdict_grandfathered, _, _, _ = _run_adapter(tmp_path, over_base, over_cand)
+    assert verdict_grandfathered["decision"] == "approve", verdict_grandfathered
+

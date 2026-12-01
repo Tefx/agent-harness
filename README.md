@@ -30,7 +30,7 @@ Conversation history is a poor state machine for multi-module engineering. Small
 
 Any rule that can be checked deterministically is enforced in runtime code rather than requested in prose:
 
-- **Immutable plan history** (`pi/scripts/vectl_plan_mutation_admission.py`): Rejects edits to completed or rejected plan history and blocks retired agent assignments before Vectl commits a mutation.
+- **Immutable plan history & repair safety fuse** (`pi/scripts/vectl_plan_mutation_admission.py`): Rejects edits to completed or rejected plan history, blocks retired agent assignments, and bounds runaway post-gate repair loops before Vectl commits a mutation.
 - **Compiled tool locks** (`scripts/sync_larva.py` + Larva): Compiles per-role tool policies so read-only reviewers, planners, and architects cannot mutate files at runtime.
 - **Required-skill gate** (`pi/extensions/required-skill-router`): Blocks file mutations on tasks tagged `[REQUIRES_SKILL: ...]` until the required `SKILL.md` has been read in full.
 - **Provider resilience** (`pi/extensions/provider-resilience`): Handles cross-model signature compatibility, strips streamed boundary artifacts, and recovers from exhausted reasoning budgets automatically.

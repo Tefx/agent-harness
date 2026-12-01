@@ -18,7 +18,7 @@ This repository tests durable behavior at its public and safety boundaries. Test
    - dangling-link cleanup is bounded, deterministic, and does not follow symlinked directories;
    - deployment tests use isolated homes rather than mutating the live developer environment.
 4. **Runtime extensions and gates**
-   - `pi/scripts/vectl_plan_mutation_admission.py` enforces immutable terminal/rejected Plan history and rejects retired `step.agent` assignments;
+   - `pi/scripts/vectl_plan_mutation_admission.py` enforces immutable terminal/rejected Plan history, rejects retired `step.agent` assignments, and bounds runaway post-gate repair chains;
    - `pi/scripts/review_report_validator.py` enforces `gate.report.v2`, `verifier.report.v2`, and `review.report.binding.v1` contracts;
    - The public Pi extensions (`required-skill-router`, `provider-resilience`, and `reminder.ts`) have deterministic acceptance harnesses.
 5. **Configuration invariants & public hygiene**

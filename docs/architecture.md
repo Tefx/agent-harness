@@ -79,7 +79,7 @@ Prompt instructions should never be used to simulate an access-control list or a
 
 | Component | Enforced Invariant |
 |---|---|
-| `vectl_plan_mutation_admission.py` | Invoked by Vectl before any plan write commits. Rejects modifications to `done`, `completed`, `skipped`, or `rejected` steps/phases and blocks assignments to retired role IDs. |
+| `vectl_plan_mutation_admission.py` | Invoked by Vectl before any plan write commits. Rejects modifications to `done`, `completed`, `skipped`, or `rejected` steps/phases, blocks assignments to retired role IDs, and enforces a position-independent post-gate repair safety fuse against runaway remediation loops. |
 | `sync_larva.py` (`tool-policy.json`) | Compiles frontmatter `tools` declarations into Larva runtime policies so read-only auditors, architects, and planners do not hold file-mutation tools. |
 | `required-skill-router` | Intercepts tasks carrying `[REQUIRES_SKILL: ...]` or `required_skills` metadata and blocks `edit`, `write`, and mutating shell commands until the session has read the required `SKILL.md`. |
 | `provider-resilience` | Normalizes cross-model reasoning signatures on context switches, strips streamed role-boundary artifacts before persistence, and automatically steps down reasoning effort on empty token-limit responses. |

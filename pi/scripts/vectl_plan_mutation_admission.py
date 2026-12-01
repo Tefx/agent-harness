@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -36,6 +37,8 @@ _RETIRED_PERSONAS = frozenset(
     {
         "docs-editor",
         "spec-verifier",
+        "spec-readiness-auditor",
+        "plan-readiness-auditor",
         "project-guide",
         "conflict-resolver",
         "jira-complexity-scorer",
@@ -51,7 +54,6 @@ _RETIRED_PERSONAS = frozenset(
         "ios-developer",
         "python-senior",
         "rust-senior",
-        "spec-readiness-auditor",
         "homeassistant-expert",
         "resolution-arbiter",
         "vernier-drift-reviewer",
@@ -59,6 +61,33 @@ _RETIRED_PERSONAS = frozenset(
     }
 )
 _MAX_REASON_CODEPOINTS = 1024
+_MAX_PHASE_WRITABLE_CHAIN_DEPTH = 12
+_MAX_POST_GATE_REPAIR_DEPTH = 8
+_MAX_POST_GATE_REPAIR_STEPS = 15
+_ACTIVE_READONLY_REVIEWERS = frozenset(
+    {
+        "gate-reviewer",
+        "pathway-auditor",
+        "structural-auditor",
+        "doc-reviewer",
+        "uiux-auditor",
+        "integration-verifier",
+    }
+)
+_RETIRED_READONLY_REVIEWERS = frozenset(
+    {
+        "spec-verifier",
+        "spec-readiness-auditor",
+        "plan-readiness-auditor",
+        "vernier-drift-reviewer",
+        "vernier-stall-reviewer",
+    }
+)
+_READONLY_REVIEWER_AGENTS = _ACTIVE_READONLY_REVIEWERS | _RETIRED_READONLY_REVIEWERS
+_NO_REPO_CHANGE_RE = re.compile(
+    r"^\s*repo_change_policy\s*:\s*no_repo_change\s*$", re.MULTILINE
+)
+_STEP_TYPE_GATE_RE = re.compile(r"^\s*step_type\s*:\s*gate\s*$", re.MULTILINE)
 
 
 class AdmissionRejected(ValueError):
@@ -180,6 +209,209 @@ def _format_rejection(reasons: tuple[str, ...]) -> str:
     return render(selected, truncated)[:_MAX_REASON_CODEPOINTS]
 
 
+def _step_contract_text(step: dict[str, Any]) -> str:
+    parts = [
+        value
+        for key in ("description", "guidance")
+        if isinstance((value := step.get(key)), str) and value
+    ]
+    return "\n".join(parts)
+
+
+def _is_gate_step(step: dict[str, Any]) -> bool:
+    if step.get("agent") == "gate-reviewer" or step.get("step_type") == "gate":
+        return True
+    text = _step_contract_text(step)
+    return bool(text and _STEP_TYPE_GATE_RE.search(text))
+
+
+def _is_writable_step(step: dict[str, Any]) -> bool:
+    if step.get("agent") in _READONLY_REVIEWER_AGENTS:
+        return False
+    if step.get("repo_change_policy") == "no_repo_change":
+        return False
+    if step.get("step_type") in {"verification", "review", "gate"}:
+        return False
+    text = _step_contract_text(step)
+    return not (text and _NO_REPO_CHANGE_RE.search(text))
+
+
+def _phase_step_index_map(phase_id: str, steps: list[dict[str, Any]]) -> dict[str, int]:
+    refs: dict[str, int] = {}
+    prefix = f"{phase_id}."
+    for idx, step in enumerate(steps):
+        raw_id = step["id"]
+        refs[raw_id] = idx
+        if "." not in raw_id:
+            refs[f"{prefix}{raw_id}"] = idx
+        elif raw_id.startswith(prefix):
+            refs.setdefault(raw_id[len(prefix) :], idx)
+    return refs
+
+
+def _writable_dag_depth(
+    phase_id: str,
+    steps: list[dict[str, Any]],
+    *,
+    included_indices: set[int] | None = None,
+    strict_validation: bool = False,
+) -> int:
+    """Compute longest writable step count along same-phase dependency chains.
+
+    Read-only observer steps contribute weight 0 without breaking transitive
+    reachability (`writable_1 -> verifier -> writable_2` has depth 2).
+    """
+    if not steps:
+        return 0
+    refs = _phase_step_index_map(phase_id, steps)
+    target_indices = (
+        set(range(len(steps))) if included_indices is None else included_indices
+    )
+    if not target_indices:
+        return 0
+
+    memo: dict[int, int] = {}
+
+    def visit(idx: int, active_stack: frozenset[int]) -> int:
+        if idx in memo:
+            return memo[idx]
+        if idx in active_stack:
+            if strict_validation:
+                raise AdmissionRejected(
+                    f"phase {phase_id!r} contains a dependency cycle involving step {steps[idx]['id']!r}"
+                )
+            return 0
+        step = steps[idx]
+        raw_deps = step.get("depends_on")
+        if raw_deps is not None:
+            if not isinstance(raw_deps, list) or any(
+                not isinstance(item, str) or not item for item in raw_deps
+            ):
+                if strict_validation:
+                    raise AdmissionRejected(
+                        f"step {step['id']!r} in phase {phase_id!r} has invalid depends_on list"
+                    )
+                raw_deps = []
+        dep_indices = [
+            dep_idx
+            for dep in (raw_deps or [])
+            if (dep_idx := refs.get(dep)) is not None and dep_idx != idx
+        ]
+        weight = 1 if (idx in target_indices and _is_writable_step(step)) else 0
+        next_stack = active_stack | {idx}
+        best_upstream = max((visit(dep_idx, next_stack) for dep_idx in dep_indices), default=0)
+        total = weight + best_upstream
+        memo[idx] = total
+        return total
+
+    return max((visit(idx, frozenset()) for idx in range(len(steps))), default=0)
+
+
+def _post_gate_repair_indices(
+    phase_id: str,
+    steps: list[dict[str, Any]],
+    base_phase: dict[str, Any] | None,
+) -> set[int]:
+    """Identify writable post-gate repair step indices independent of gate re-appending."""
+    cand_gates = [idx for idx, step in enumerate(steps) if _is_gate_step(step)]
+    base_steps = [
+        s
+        for s in ((base_phase or {}).get("steps") or [])
+        if isinstance(s, dict) and isinstance(s.get("id"), str)
+    ]
+    base_gates = [idx for idx, step in enumerate(base_steps) if _is_gate_step(step)]
+    if not cand_gates and not base_gates:
+        return set()
+
+    repair_indices: set[int] = set()
+    if cand_gates:
+        g_first = cand_gates[0]
+        for idx in range(g_first + 1, len(steps)):
+            if _is_writable_step(steps[idx]):
+                repair_indices.add(idx)
+
+    if base_gates:
+        # Anchor against base's pre-gate step set so deleting/re-appending a pending
+        # gate or inserting new steps before the gate cannot reset repair accounting.
+        base_pre_gate_refs = set(
+            _phase_step_index_map(phase_id, base_steps[: base_gates[0]]).keys()
+        )
+        has_completed = any(
+            s.get("status") in _IMMUTABLE_STATUSES for s in base_steps
+        )
+        if has_completed or cand_gates:
+            for idx, step in enumerate(steps):
+                raw_id = step["id"]
+                qualified = raw_id if "." in raw_id else f"{phase_id}.{raw_id}"
+                if (
+                    raw_id not in base_pre_gate_refs
+                    and qualified not in base_pre_gate_refs
+                    and _is_writable_step(step)
+                ):
+                    repair_indices.add(idx)
+
+    return repair_indices
+
+
+def _validate_phase_repair_fuse(
+    phase_id: str,
+    cand_phase: dict[str, Any],
+    base_phase: dict[str, Any] | None,
+    reasons: list[str],
+) -> None:
+    if cand_phase.get("status") == "done":
+        return
+    cand_steps = [
+        s for s in cand_phase.get("steps", []) if isinstance(s, dict) and isinstance(s.get("id"), str)
+    ]
+    base_steps = [
+        s
+        for s in ((base_phase or {}).get("steps") or [])
+        if isinstance(s, dict) and isinstance(s.get("id"), str)
+    ]
+
+    # Always validate candidate depends_on structure and acyclicity on active phases.
+    cand_whole_depth = _writable_dag_depth(phase_id, cand_steps, strict_validation=True)
+    base_whole_depth = _writable_dag_depth(phase_id, base_steps, strict_validation=False)
+
+    # Whole-phase writable chain fuse applies once an existing phase already has completed work
+    # (leaving brand-new upfront multi-wave phase creation unconstrained).
+    base_started = any(s.get("status") in _IMMUTABLE_STATUSES for s in base_steps)
+    if base_started and cand_whole_depth > max(_MAX_PHASE_WRITABLE_CHAIN_DEPTH, base_whole_depth):
+        reasons.append(
+            f"phase {phase_id!r} writable dependency chain depth ({cand_whole_depth}) exceeds "
+            f"safety fuse ({_MAX_PHASE_WRITABLE_CHAIN_DEPTH}); pause orchestration and escalate "
+            "remaining items to the human rather than appending further serial repair waves"
+        )
+        return
+
+    cand_repairs = _post_gate_repair_indices(phase_id, cand_steps, base_phase)
+    if not cand_repairs:
+        return
+    base_repairs = _post_gate_repair_indices(phase_id, base_steps, base_phase)
+    cand_repair_depth = _writable_dag_depth(
+        phase_id, cand_steps, included_indices=cand_repairs, strict_validation=True
+    )
+    base_repair_depth = _writable_dag_depth(
+        phase_id, base_steps, included_indices=base_repairs, strict_validation=False
+    )
+    cand_repair_count = len(cand_repairs)
+    base_repair_count = len(base_repairs)
+
+    if cand_repair_depth > max(_MAX_POST_GATE_REPAIR_DEPTH, base_repair_depth):
+        reasons.append(
+            f"phase {phase_id!r} post-gate repair wave depth ({cand_repair_depth}) exceeds "
+            f"safety fuse ({_MAX_POST_GATE_REPAIR_DEPTH}); pause orchestration and escalate "
+            "remaining items to the human rather than appending further repair waves"
+        )
+    elif cand_repair_count > max(_MAX_POST_GATE_REPAIR_STEPS, base_repair_count):
+        reasons.append(
+            f"phase {phase_id!r} post-gate writable repair step count ({cand_repair_count}) exceeds "
+            f"safety fuse ({_MAX_POST_GATE_REPAIR_STEPS}); pause orchestration and escalate "
+            "remaining items to the human rather than appending further repair steps"
+        )
+
+
 def _validate_candidate(base: dict[str, Any], candidate: dict[str, Any]) -> None:
     base_steps = _steps_by_id(base)
     candidate_steps = _steps_by_id(candidate)
@@ -231,6 +463,14 @@ def _validate_candidate(base: dict[str, Any], candidate: dict[str, Any]) -> None
             reasons.append(
                 f"retired step.agent is not allowed for pending step {step_id}: {agent}"
             )
+
+    for phase_id, cand_phase in candidate_phases.items():
+        try:
+            _validate_phase_repair_fuse(
+                phase_id, cand_phase, base_phases.get(phase_id), reasons
+            )
+        except AdmissionRejected as exc:
+            reasons.extend(exc.reasons)
 
     if reasons:
         raise AdmissionRejected(reasons)

@@ -10,7 +10,12 @@ import pytest
 import yaml
 
 from pi.scripts.review_report_validator import validate_report
-from pi.scripts.vectl_plan_mutation_admission import _RETIRED_PERSONAS
+from pi.scripts.vectl_plan_mutation_admission import (
+    _ACTIVE_READONLY_REVIEWERS,
+    _RETIRED_PERSONAS,
+    _RETIRED_READONLY_REVIEWERS,
+)
+from scripts.sync_larva import FILESYSTEM_WRITE_TOOLS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -192,6 +197,8 @@ def test_bounded_entropy_prompt_caps_and_dse_conservation_contracts() -> None:
     assert "## 2. Scope, Authority, Threat Model, and Design Objections" in global_text
     assert r"\partial \mathcal{S}_{\text{local-coop}}" in global_text
     assert r"\partial \mathcal{S}_{\text{vendor-private}}" in global_text
+    assert "Pareto" in global_text
+    assert "bespoke sub-engines" in global_text
 
     cas_path = ROOT / "skills" / "contract-and-simplicity" / "SKILL.md"
     cas_text = cas_path.read_text()
@@ -207,7 +214,7 @@ def test_bounded_entropy_prompt_caps_and_dse_conservation_contracts() -> None:
     assert (ROOT / "skills" / "system-rewrite" / "SKILL.md").is_file()
 
     orch_text = (ROOT / "agents" / "vectl-orchestrator.causal-supervision.md").read_text()
-    assert "Autonomous Repair-Depth Circuit Breaker" in orch_text
+    assert "Two-Tier Convergence & Same-Seam Circuit Breaker" in orch_text
     assert "PIVOT_PI_DOWN" in orch_text
     assert (ROOT / "pi" / "prompts" / "dse.md").is_file()
     assert (ROOT / "pi" / "prompts" / "delta-review.md").is_file()
@@ -218,13 +225,20 @@ def test_bounded_entropy_prompt_caps_and_dse_conservation_contracts() -> None:
 def test_active_reviewers_cannot_spawn_and_retired_personas_stay_removed() -> None:
     agents = _active_agents()
     assert _RETIRED_PERSONAS.isdisjoint(agents)
+    assert _RETIRED_READONLY_REVIEWERS <= _RETIRED_PERSONAS
 
+    readonly_non_spawning: set[str] = set()
     for persona_id, config in agents.items():
         frontmatter = yaml.safe_load(
             _active_path(persona_id, config).read_text().split("---", 2)[1]
         )
         expected_can_spawn = persona_id in SPAWNING_PERSONAS
         assert frontmatter["can_spawn"] is expected_can_spawn, persona_id
+        denied = set((frontmatter.get("tools") or {}).get("deny") or ())
+        if persona_id in NON_SPAWNING_PERSONAS and FILESYSTEM_WRITE_TOOLS <= denied and persona_id != "vectl-planner":
+            readonly_non_spawning.add(persona_id)
+
+    assert _ACTIVE_READONLY_REVIEWERS == readonly_non_spawning
 
 
 def test_larva_model_map_profiles_are_well_formed() -> None:
