@@ -94,7 +94,7 @@ def test_overlay_install_then_public_reconciles_only_managed_assets(isolated_har
     settings = get(pi / "settings.json")
     assert settings["hostIdentity"] == "fixture-host"
     assert settings["nunc"] == {"extra": True} and "theme" not in settings
-    assert settings["packages"] == ["npm:pi-larva@^0.8.12", "npm:pi-nunc@^0.3.5", str(home / "local-plugin")]
+    assert settings["packages"] == ["npm:pi-larva@^0.8.12", "npm:pi-nunc@^0.3.6", str(home / "local-plugin")]
     assert get(pi / "trust.json") == {str(home / "projects"): False, str(home / "new-project"): True, "/custom": True}
     servers = get(pi / "mcp.json")["mcpServers"]
     assert set(servers) == {"local", "old-custom", "gateway", "vectl"}
