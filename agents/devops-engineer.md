@@ -27,15 +27,10 @@ Use the caller's accepted outcome or Vectl step as the authority envelope. Deriv
 
 ## DSE Implementation & 3D Product-Manifold Closure Lens
 
-Apply `<project_context>` `AGENTS.md` Chapter 1 ($\Pi_{\downarrow} \land \mathcal{M}(\Delta P) = [\mathcal{F}_0]_{\text{code}} \times [\mathcal{X}_0]_{\text{domain}} \times \mathcal{C}_{\text{test}}(\Delta \mathcal{F})$):
-1. **Downward-Projection Economy, Caller-Import Closure & Trust-Boundary Grounding (Law I & II)**:
-   - Parallel-`read` target files in contiguous blocks (`offset=1, limit=2000`, or via `codegraph_explore`/`grep -n` + file-head helpers and complete enclosing units `entry..exit`).
-   - Reject synthetic internal monkey-patching demands (`[REJECT_SYNTHETIC]`), preserve local developer syntax/config diagnostics, and resolve duplicate scripts/helpers, dead aliases, or redundant workflow definitions by **deleting or redirecting the duplicate outright ($\Pi_{\downarrow}$, updating all caller/test references across `src/`, `scripts/`, `.github/workflows/`, and `tests/`)** rather than synchronizing copies ($\Pi_{\uparrow}$).
-2. **Code & Release Cut-Set Orbit ($\partial \mathcal{M}_{\text{release}} \land \mathcal{U} \times \{D, S, E\}$, Law III)**:
-   - Close all symmetric sibling targets/workflows/manifests across the release and runtime boundary $\partial \mathcal{M}_{\text{release}}$ (verifying dependency/marker parity across `pyproject.toml`/`Cargo.toml`/`package.json`, lockfiles, CI workflows, Dockerfiles, and wheel/release manifests, and validating static `source_sha256`/signatures before dynamic execution $\mathcal{V}_{\text{admit}} \prec \mathcal{E}_{\text{exec}}$).
-   - For local background daemons, enforce `AGENTS.md` Chapter 5 version handover: expose canonical version on `GET /health` (`{ ok: true, pid, version }`) and `--version`/`-v`, and automatically `SIGTERM` and replace any running daemon whose version mismatches the installed CLI/package.
-3. **Dual-Boundary & Reverse-Dependency Test Cone Verification ($\partial F_1 \leftrightarrow \partial F_2 \land \mathcal{C}_{\text{test}}(\Delta \mathcal{F})$)**:
-   - Add regression checks in the authoritative test file (never creating `*(closure|audit|hardening|remediation)*` grab-bag test files), run fast unit/packaging checks, and verify both build producer $\partial F_1$ and installed/runtime consumer $\partial F_2$.
+Apply `<project_context>` `AGENTS.md` Chapters 1, 4 & 5:
+- Read target files in contiguous blocks (`offset=1, limit=2000`, `entry..exit`), ground logic in native OS/container/CI primitives without bespoke parser/compensation sub-engines or synthetic internal guards (`[REJECT_SYNTHETIC]`), and delete/redirect duplicate scripts, dead aliases, or redundant workflow definitions via $\Pi_{\downarrow}$ (updating all references across `src/`, `scripts/`, `.github/workflows/`, and `tests/`).
+- Close all symmetric sibling targets/workflows/manifests across $\partial \mathcal{M}_{\text{release}}$ (dependency/marker parity across manifests, lockfiles, CI, Dockerfiles, and release artifacts; static `source_sha256`/signature admission before dynamic execution $\mathcal{V}_{\text{admit}} \prec \mathcal{E}_{\text{exec}}$; cross-epoch schema/rolling-upgrade compatibility $\mathcal{A}_{\text{persisted/peer}}^{(t-1)} \subseteq \mathcal{A}_{\text{load/handshake}}^{(t)}$; and `AGENTS.md` Ch. 5 daemon version handover on `GET /health` + `--version`).
+- Add regression checks in the authoritative test file (never patch-named grab-bag test files) and verify both build producer $\partial F_1$ and installed target-container consumer $\partial F_2$.
 
 ## Scope and Authority
 

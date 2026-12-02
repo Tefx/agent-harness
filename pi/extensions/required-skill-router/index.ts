@@ -35,11 +35,15 @@ export function isAllowedBlindTesterPath(rawPath: string, mode: "read" | "search
     norm.startsWith("/var/folders/") ||
     norm.includes("/.pi/") ||
     norm.includes("/.larva/") ||
+    norm.startsWith("skills/") ||
     norm.includes("/skills/")
   ) {
     return mode !== "write" || norm.startsWith("/tmp/") || norm.startsWith("/private/tmp/") || norm.startsWith("/var/folders/");
   }
   const low = norm.toLowerCase();
+  if (low === "src" || low.startsWith("src/") || low.includes("/src/")) {
+    return false;
+  }
   const base = low.split("/").pop() || "";
   const inTestTree =
     low === "tests" || low === "test" || low === "e2e" || low === "spec" || low === "specs" ||
@@ -68,7 +72,7 @@ export function shouldBlockBlindTesterToolCall(toolName: string, input: unknown)
       reason: "Blocked by blind-tester (Gamma_5) information barrier: codegraph_explore exposes internal implementation bodies. Use public docs, schemas, --help, or tests/**.",
     };
   }
-  if (toolName === "read" || toolName === "grep" || toolName === "find") {
+  if (toolName === "read" || toolName === "grep" || toolName === "find" || toolName === "ls") {
     const rawPath = String(record.path ?? "");
     const mode = toolName === "read" ? "read" : "search";
     if (!isAllowedBlindTesterPath(rawPath, mode)) {
@@ -97,7 +101,7 @@ export function shouldBlockBlindTesterToolCall(toolName: string, input: unknown)
         reason: "Blocked by blind-tester (Gamma_5) information barrier: codegraph_explore is forbidden in codemode.",
       };
     }
-    for (const match of code.matchAll(/\btools\.(read|grep|find|edit|write)\s*\(\s*\{[^}]*\bpath\s*:\s*["'`]([^"'`]+)["'`]/g)) {
+    for (const match of code.matchAll(/\btools\.(read|grep|find|ls|edit|write)\s*\(\s*\{[^}]*\bpath\s*:\s*["'`]([^"'`]+)["'`]/g)) {
       const subTool = match[1];
       const subPath = match[2] ?? "";
       const mode = subTool === "edit" || subTool === "write" ? "write" : subTool === "read" ? "read" : "search";
@@ -210,11 +214,6 @@ export function extractSkillsLoadedFromToolCall(
     return extractSkillsLoadedFromText(code, requiredSkillNames);
   }
 
-  if (toolName === "bash") {
-    const cmd = String(record.command || "");
-    return extractSkillsLoadedFromText(cmd, requiredSkillNames);
-  }
-
   return [];
 }
 
@@ -281,8 +280,8 @@ function recoverLoadedSkillsFromSession(ctx: unknown, candidateNames: string[], 
         if (item && typeof item === "object" && (item as { type?: unknown }).type === "toolCall") {
           const call = item as { id?: unknown; name?: unknown; arguments?: unknown };
           const callId = typeof call.id === "string" ? call.id : "";
-          // A shell/code result or a generated summary cannot attest a native file read.
-          if (!callId || call.name !== "read") continue;
+          // A shell command or generated summary cannot attest a native skill file read.
+          if (!callId || (call.name !== "read" && call.name !== "codemode")) continue;
           const matched = extractSkillsLoadedFromToolCall(call.name, call.arguments, candidateNames);
           if (matched.length > 0) {
             pendingSkillReads.set(callId, matched);
@@ -295,7 +294,7 @@ function recoverLoadedSkillsFromSession(ctx: unknown, candidateNames: string[], 
       const matched = pendingSkillReads.get(toolCallId);
       if (!matched) continue;
       pendingSkillReads.delete(toolCallId);
-      if (msg.toolName === "read" && msg.isError !== true) {
+      if ((msg.toolName === "read" || msg.toolName === "codemode") && msg.isError !== true) {
         for (const skill of matched) {
           targetSet.add(skill);
         }

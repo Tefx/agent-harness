@@ -31,6 +31,7 @@ test("Invar cannot discharge the skill gate, but native read unlocks the mutator
   await handlers.get("before_agent_start")(turn, context);
   const attempt = (toolName, input = {}) => handlers.get("tool_call")({ toolName, input });
   await handlers.get("tool_result")({ toolName: docRead, input: { file: path }, isError: false });
+  await handlers.get("tool_result")({ toolName: "bash", input: { command: `echo ${path}` }, isError: false });
   for (const operation of mutators) {
     assert.equal((await attempt(operation)).block, true);
     assert.equal((await attempt("codemode", { code: `return tools.${operation}({})` })).block, true);
@@ -131,12 +132,15 @@ test("blind-tester Gamma_5 barrier mechanically blocks internal implementation s
 
   for (const blocked of [
     ["read", { path: "src/core/auth.rs" }],
+    ["read", { path: "src/factor_test.go" }],
     ["read", { path: "crates/cito-native/src/core/cli.rs" }],
     ["grep", { path: "dlt_platform/mcp/service.py", pattern: "def " }],
     ["find", { path: ".", pattern: "*.py" }],
+    ["ls", { path: "src" }],
     ["mcp__tela__codegraph_explore", { query: "HubClient" }],
     ["write", { path: "src/backdoor.py", content: "x" }],
     ["codemode", { code: 'return await tools.read({ path: "src/secret.ts", offset: 1, limit: 20 });' }],
+    ["codemode", { code: 'return await tools.ls({ path: "src" });' }],
   ]) {
     const res = await call(blocked[0], blocked[1]);
     assert.equal(res?.block, true, `expected block for ${blocked[0]} ${JSON.stringify(blocked[1])}`);
@@ -147,8 +151,10 @@ test("blind-tester Gamma_5 barrier mechanically blocks internal implementation s
     ["read", { path: "docs/DESIGN.md" }],
     ["read", { path: "schemas/api.json" }],
     ["read", { path: "include/public.h" }],
+    ["read", { path: "skills/dse-closure/SKILL.md" }],
     ["read", { path: "tests/test_cli.py" }],
     ["grep", { path: "docs", pattern: "flag" }],
+    ["ls", { path: "docs" }],
     ["write", { path: "tests/test_blackbox_cli.py", content: "def test_cli(): pass" }],
     ["write", { path: "/tmp/larva-agent-artifacts/run-1/probe.py", content: "print(1)" }],
     ["bash", { command: "pytest -q tests/test_cli.py" }],

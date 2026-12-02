@@ -136,6 +136,23 @@ def _validate_ref_array(value: Any, label: str, errors: list[str], *, nonempty: 
     return set(value)
 
 
+def _validate_nested_item_evidence_refs(
+    items: Any, field_name: str, root_evidence: set[str], errors: list[str]
+) -> None:
+    if not isinstance(items, list):
+        return
+    for index, item in enumerate(items):
+        if not _is_record(item) or "evidence_refs" not in item:
+            continue
+        refs = _validate_ref_array(
+            item["evidence_refs"], f"{field_name}[{index}].evidence_refs", errors
+        )
+        if not refs <= root_evidence:
+            errors.append(
+                f"{field_name}[{index}].evidence_refs must be included in root evidence_refs"
+            )
+
+
 def _validate_gate(report: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     _exact_keys(report, GATE_ROOT_KEYS, "gate report", errors)
@@ -168,8 +185,12 @@ def _validate_gate(report: dict[str, Any]) -> list[str]:
     root_evidence = _validate_ref_array(report["evidence_refs"], "evidence_refs", errors)
     if not _object_array(report["findings"], nonempty_records=True):
         errors.append("findings must be an array of non-empty objects")
+    else:
+        _validate_nested_item_evidence_refs(report["findings"], "findings", root_evidence, errors)
     if not _object_array(report["warnings"]):
         errors.append("warnings must be an object array")
+    else:
+        _validate_nested_item_evidence_refs(report["warnings"], "warnings", root_evidence, errors)
 
     requirements = report["requirements"]
     statuses: list[str] = []
@@ -243,8 +264,12 @@ def _validate_verifier(report: dict[str, Any]) -> list[str]:
     _enum(report["verification_outcome"], VERIFICATION_OUTCOMES, "verification_outcome", errors)
     if not _object_array(report["findings"], nonempty_records=True):
         errors.append("findings must be an array of non-empty objects")
+    else:
+        _validate_nested_item_evidence_refs(report["findings"], "findings", root_evidence, errors)
     if not _object_array(report["warnings"]):
         errors.append("warnings must be an object array")
+    else:
+        _validate_nested_item_evidence_refs(report["warnings"], "warnings", root_evidence, errors)
     if not _string_array(report["errors"]):
         errors.append("errors must be a unique string array")
     if not _is_record(report["specialist_receipt"]):

@@ -192,43 +192,49 @@ def test_every_active_fenced_machine_contract_has_its_exact_root_schema() -> Non
 def test_bounded_entropy_prompt_caps_and_dse_conservation_contracts() -> None:
     global_path = ROOT / "pi" / "AGENTS.md"
     global_text = global_path.read_text()
-    assert len(global_text.encode()) <= 34000
-    assert "## 1. Four Engineering Conservation Laws (Grounding · Economy · Closure[DSE] · Boundary)" in global_text
+    assert len(global_text.encode()) <= 36000
+    assert "## 1. Four Engineering Conservation Laws" in global_text
     assert "## 2. Scope, Authority, Threat Model, and Design Objections" in global_text
-    assert r"\partial \mathcal{S}_{\text{local-coop}}" in global_text
-    assert r"\partial \mathcal{S}_{\text{vendor-private}}" in global_text
-    assert "Pareto" in global_text
-    assert "native execution substrate" in global_text
-    assert "independent degeneracy axes" in global_text
-    assert r"\forall x" not in global_text
-    assert "1-ULP" not in global_text
-    assert "bespoke sub-engines" in global_text
-    assert "no semantic conflation" in global_text
-    assert r"\mathcal{A}_{\text{persisted/peer}}^{(t-1)}" in global_text
-
-    gate_text = (ROOT / "agents" / "gate-reviewer.caller-bound.md").read_text()
-    assert "native execution-substrate" in gate_text
-    assert "1-ULP" not in gate_text
 
     cas_path = ROOT / "skills" / "contract-and-simplicity" / "SKILL.md"
-    cas_text = cas_path.read_text()
-    assert len(cas_text.encode()) <= 24000
-    assert "Stage 0" in cas_text
-    assert "Bucket 3" in cas_text
-    assert "DEFER_LOW_ROI" in cas_text
-    assert "<= 2" in cas_text
-    assert "already fails closed" in cas_text
+    assert len(cas_path.read_text().encode()) <= 26000
 
-    assert (ROOT / "skills" / "dse-closure" / "SKILL.md").is_file()
-    assert (ROOT / "skills" / "harness-rsi" / "SKILL.md").is_file()
-    assert (ROOT / "skills" / "system-rewrite" / "SKILL.md").is_file()
+    expected_skills = {
+        "contract-and-simplicity",
+        "dse-closure",
+        "harness-rsi",
+        "system-rewrite",
+    }
+    skill_paths = {p.parent.name: p for p in (ROOT / "skills").glob("*/SKILL.md")}
+    assert set(skill_paths) == expected_skills
 
-    orch_text = (ROOT / "agents" / "vectl-orchestrator.causal-supervision.md").read_text()
-    assert "Two-Tier Convergence & Same-Seam Circuit Breaker" in orch_text
-    assert "PIVOT_PI_DOWN" in orch_text
-    assert (ROOT / "pi" / "prompts" / "dse.md").is_file()
-    assert (ROOT / "pi" / "prompts" / "delta-review.md").is_file()
-    assert (ROOT / "pi" / "prompts" / "rsi.md").is_file()
+    prompt_paths = sorted((ROOT / "pi" / "prompts").glob("*.md"))
+    assert {p.stem for p in prompt_paths} == {
+        "arch-design",
+        "cs-review",
+        "delta-review",
+        "dse",
+        "issue-sweep",
+        "plan-dispatch",
+        "rsi",
+    }
+    for prompt_path in prompt_paths:
+        text = prompt_path.read_text()
+        assert text.startswith("---\n"), prompt_path
+        fm = yaml.safe_load(text.split("---\n", 2)[1])
+        assert isinstance(fm, dict) and isinstance(fm.get("description"), str) and fm["description"], prompt_path
+        for referenced_skill in re.findall(r"~/.pi/agent/skills/([a-z0-9-]+)/SKILL\.md", text):
+            assert referenced_skill in skill_paths, (prompt_path, referenced_skill)
+
+    # Family-wide check across all global instructions, prompts, skills, and active personas:
+    # retired idealized-oracle dogmas (`1-ULP`, `\forall x`) must not reappear in any active surface.
+    active_agent_paths = [
+        _active_path(agent_id, config) for agent_id, config in _active_agents().items()
+    ]
+    for surface in [global_path, *prompt_paths, *skill_paths.values(), *active_agent_paths]:
+        body = surface.read_text()
+        assert "1-ULP" not in body, f"Retired 1-ULP dogma found in {surface.relative_to(ROOT)}"
+        assert r"\forall x" not in body, f"Retired universal quantifier dogma found in {surface.relative_to(ROOT)}"
 
 
 

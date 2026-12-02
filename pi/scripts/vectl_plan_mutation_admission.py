@@ -87,6 +87,9 @@ _READONLY_REVIEWER_AGENTS = _ACTIVE_READONLY_REVIEWERS | _RETIRED_READONLY_REVIE
 _NO_REPO_CHANGE_RE = re.compile(
     r"^\s*repo_change_policy\s*:\s*no_repo_change\s*$", re.MULTILINE
 )
+_RUNTIME_STATE_ONLY_RE = re.compile(
+    r"^\s*repo_change_policy\s*:\s*runtime_state_only\s*$", re.MULTILINE
+)
 _STEP_TYPE_GATE_RE = re.compile(r"^\s*step_type\s*:\s*gate\s*$", re.MULTILINE)
 _ALLOWED_PATHS_INLINE_RE = re.compile(r"allowed_paths\s*:\s*\[([^\]]+)\]")
 _ALLOWED_PATHS_BLOCK_RE = re.compile(r"allowed_paths\s*:\s*\n((?:\s*-\s*[^\n]+\n?)+)")
@@ -96,8 +99,8 @@ _NON_PROD_SOURCE_SUFFIXES = (
 
 
 def _concrete_mutable_prod_files(step: dict[str, Any]) -> set[str]:
-    desc = step.get("description")
-    if not isinstance(desc, str) or not desc:
+    desc = _step_contract_text(step)
+    if not desc:
         return set()
     raw_items: list[str] = []
     for match in _ALLOWED_PATHS_INLINE_RE.finditer(desc):
@@ -152,7 +155,7 @@ def _concurrent_prod_file_collisions(
 
     live_writable: list[tuple[int, str, set[str]]] = []
     for idx, step in enumerate(steps):
-        if step.get("status") in _IMMUTABLE_STATUSES or not _is_writable_step(step):
+        if step.get("status") in _IMMUTABLE_STATUSES or not _is_repo_modifying_step(step):
             continue
         prod_files = _concrete_mutable_prod_files(step)
         if prod_files:
@@ -318,6 +321,15 @@ def _is_writable_step(step: dict[str, Any]) -> bool:
     return not (text and _NO_REPO_CHANGE_RE.search(text))
 
 
+def _is_repo_modifying_step(step: dict[str, Any]) -> bool:
+    if not _is_writable_step(step):
+        return False
+    if step.get("repo_change_policy") == "runtime_state_only":
+        return False
+    text = _step_contract_text(step)
+    return not (text and _RUNTIME_STATE_ONLY_RE.search(text))
+
+
 def _phase_step_index_map(phase_id: str, steps: list[dict[str, Any]]) -> dict[str, int]:
     refs: dict[str, int] = {}
     prefix = f"{phase_id}."
@@ -418,10 +430,11 @@ def _post_gate_repair_indices(
         base_pre_gate_refs = set(
             _phase_step_index_map(phase_id, base_steps[: base_gates[0]]).keys()
         )
-        has_completed = any(
-            s.get("status") in _IMMUTABLE_STATUSES for s in base_steps
+        has_started = any(
+            s.get("status") in _IMMUTABLE_STATUSES or _has_rejection_audit(s)
+            for s in base_steps
         )
-        if has_completed or cand_gates:
+        if has_started:
             for idx, step in enumerate(steps):
                 raw_id = step["id"]
                 qualified = raw_id if "." in raw_id else f"{phase_id}.{raw_id}"
@@ -452,16 +465,40 @@ def _validate_phase_repair_fuse(
         if isinstance(s, dict) and isinstance(s.get("id"), str)
     ]
 
+    base_gates = [idx for idx, s in enumerate(base_steps) if _is_gate_step(s)]
+    cand_gates = [idx for idx, s in enumerate(cand_steps) if _is_gate_step(s)]
+    if base_gates and cand_gates:
+        post_gate_immutable_writable = set(
+            _phase_step_index_map(
+                phase_id,
+                [
+                    s
+                    for s in base_steps[base_gates[0] + 1 :]
+                    if s.get("status") in _IMMUTABLE_STATUSES and _is_writable_step(s)
+                ],
+            ).keys()
+        )
+        if post_gate_immutable_writable:
+            for pre_step in cand_steps[: cand_gates[0]]:
+                raw_id = pre_step["id"]
+                qualified = raw_id if "." in raw_id else f"{phase_id}.{raw_id}"
+                if raw_id in post_gate_immutable_writable or qualified in post_gate_immutable_writable:
+                    reasons.append(
+                        f"phase {phase_id!r} cannot relocate gate behind completed post-gate repair step {raw_id!r}"
+                    )
+                    break
+
     # Always validate candidate depends_on structure, acyclicity, and disjoint concurrent production files.
     cand_whole_depth = _writable_dag_depth(phase_id, cand_steps, strict_validation=True)
     cand_collisions = _concurrent_prod_file_collisions(phase_id, cand_steps)
     if cand_collisions:
         base_collisions = _concurrent_prod_file_collisions(phase_id, base_steps)
         for pair, shared in sorted(cand_collisions.items()):
-            if pair not in base_collisions:
+            new_shared = sorted(set(shared) - set(base_collisions.get(pair, ())))
+            if new_shared:
                 reasons.append(
                     f"phase {phase_id!r} schedules concurrent writable steps {pair[0]!r} and {pair[1]!r} "
-                    f"with overlapping production allowed_paths {shared[:4]}; serialize via depends_on "
+                    f"with overlapping production allowed_paths {new_shared[:4]}; serialize via depends_on "
                     "or extract shared substrate changes into an upstream Wave 1 step"
                 )
     base_whole_depth = _writable_dag_depth(phase_id, base_steps, strict_validation=False)

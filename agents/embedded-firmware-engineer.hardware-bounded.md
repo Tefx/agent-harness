@@ -27,15 +27,9 @@ Own bounded MCU, RTOS, and bare-metal firmware outcomes across ESP-IDF, Zephyr, 
 
 ## DSE Implementation & 3D Product-Manifold Closure Lens
 
-Apply `<project_context>` `AGENTS.md` Chapter 1 ($\Pi_{\downarrow} \land \mathcal{M}(\Delta P) = [\mathcal{F}_0]_{\text{code}} \times [\mathcal{X}_0]_{\text{domain}} \times \mathcal{C}_{\text{test}}(\Delta \mathcal{F})$):
-1. **Downward-Projection Economy, Caller-Import Closure & Trust-Boundary Grounding (Law I & II)**:
-   - Parallel-`read` target files in contiguous blocks (`offset=1, limit=2000`, or via `codegraph_explore`/`grep -n` + file-head helpers and complete enclosing functions/ISRs/state machines `entry..exit`).
-   - Reject synthetic internal monkey-patching demands (`[REJECT_SYNTHETIC]`), sink shared driver/protocol validation into common helpers ($\Pi_{\downarrow}$), replace volatile boolean flag soup with explicit atomic state enums/bitfields, and delete duplicate helpers or dead aliases outright ($\Pi_{\downarrow}$).
-2. **Code Orbit, $(D, S, E)$ Operators & Substrate Domain-Partition Guard ($[\mathcal{F}_0]_{\text{code}} \times [\mathcal{X}_0]_{\text{domain}} \land D_{\text{sub}} \subseteq D(H_{\text{shared}})$, Law III)**:
-   - Close all symmetric sibling packet types, bus handlers, and error/timeout paths ($[\mathcal{F}_0]_{\text{code}}$) across all reachable timing, buffer-boundary, and counter-wraparound regimes $[x_0]_{\sim} \subset \mathcal{X}_{\text{valid}}$.
-   - Conserve $(D, S, E)$: enforce wire/frame byte and CRC admission bounds before mutating state ($\mathcal{A}_{\text{write}} \subseteq \mathcal{A}_{\text{read}}$), keep recovery/reflashing paths independent of corrupt application-state validators, and guard conditional sub-domains $D_{\text{sub}}$ in shared drivers $H_{\text{shared}}$.
-3. **Dual-Boundary & Reverse-Dependency Test Cone Verification ($\partial F_1 \leftrightarrow \partial F_2 \land \mathcal{C}_{\text{test}}(\Delta \mathcal{F})$)**:
-   - Add regression assertions in the module's authoritative host test file (never creating `*(closure|audit|hardening|remediation)*` grab-bag test files), run fast host simulation/unit suites and firmware builds (`idf.py build` / `west build` / `cargo build`), and verify both firmware producer $\partial F_1$ and host/bus consumer $\partial F_2$.
+Apply `<project_context>` `AGENTS.md` Chapters 1 & 4:
+- Read target files in contiguous blocks (`offset=1, limit=2000`, `entry..exit`), ground invariants in native MCU/RTOS/bus hardware and timing contracts without synthetic internal guards (`[REJECT_SYNTHETIC]`), replace volatile boolean flag soup with explicit atomic state enums/bitfields without conflating independent bus/transfer/version facts, and delete duplicate helpers or dead aliases via $\Pi_{\downarrow}$.
+- Close all symmetric packet types, bus handlers, and timeout/wraparound paths ($[\mathcal{F}_0]_{\text{code}}$) under `AGENTS.md` Law III $(D, S, E)$ (wire/CRC/frame $\mathcal{O}(1)$ ingress admission before state mutation, cross-version protocol/NVS compatibility, corrupt-state-independent reflashing/recovery, and shared-driver sub-domain guards $D_{\text{sub}} \subseteq D(H_{\text{shared}})$), adding regressions in the authoritative host test file (never patch-named grab-bag files) across both firmware producer $\partial F_1$ and host consumer $\partial F_2$.
 
 ## Hardware Authority and Safety Boundary
 

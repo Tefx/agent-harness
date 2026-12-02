@@ -607,6 +607,55 @@ def test_post_gate_fuse_blocks_gate_reappend_second_gate_and_pre_gate_insertion_
     _, verdict_pre, _, _, _ = _run_adapter(tmp_path, base_8, pre_insert)
     assert verdict_pre["decision"] == "reject"
 
+    # Two-transaction gate relocation bypass: moving pending p.gate behind completed post-gate repairs is rejected in Tx1.
+    tx1_relocate = yaml.safe_load(yaml.safe_dump(base_8))
+    tx1_steps = tx1_relocate["phases"][0]["steps"]
+    moved_gate = tx1_steps.pop(1)
+    tx1_steps.append(moved_gate)
+    _, verdict_tx1, _, _, _ = _run_adapter(tmp_path, base_8, tx1_relocate)
+    assert verdict_tx1["decision"] == "reject"
+    assert "cannot relocate gate behind completed post-gate repair" in verdict_tx1["reason"]
+
+    # Unstarted phase with a pending terminal gate may freely add >15 parallel upfront steps before the gate.
+    unstarted_base = {
+        "version": 1,
+        "project": "upfront-fixture",
+        "phases": [
+            {
+                "id": "p0",
+                "status": "pending",
+                "steps": [
+                    {"id": "p0.seed", "status": "pending", "agent": "software-engineer"},
+                    {"id": "p0.gate", "status": "pending", "agent": "gate-reviewer", "depends_on": ["p0.seed"]},
+                ],
+            }
+        ],
+    }
+    unstarted_cand = {
+        "version": 1,
+        "project": "upfront-fixture",
+        "phases": [
+            {
+                "id": "p0",
+                "status": "pending",
+                "steps": [
+                    *[
+                        {"id": f"p0.w{i}", "status": "pending", "agent": "software-engineer"}
+                        for i in range(18)
+                    ],
+                    {
+                        "id": "p0.gate",
+                        "status": "pending",
+                        "agent": "gate-reviewer",
+                        "depends_on": [f"p0.w{i}" for i in range(18)],
+                    },
+                ],
+            }
+        ],
+    }
+    _, verdict_upfront, _, _, _ = _run_adapter(tmp_path, unstarted_base, unstarted_cand)
+    assert verdict_upfront["decision"] == "approve", verdict_upfront
+
 
 def test_post_gate_fuse_preserves_recovery_on_cyclic_or_over_limit_bases_and_rejects_new_cycles(
     tmp_path: Path,
@@ -688,4 +737,37 @@ def test_concurrent_writable_steps_with_overlapping_prod_allowed_paths_rejected_
     post_repair["phases"][0]["steps"][0]["status"] = "done"
     _, verdict_post_done, _, _, _ = _run_adapter(tmp_path, done_base, post_repair)
     assert verdict_post_done["decision"] == "approve", verdict_post_done
+
+    # Guidance-carried allowed_paths and newly added overlapping files on a grandfathered pair are rejected,
+    # while runtime_state_only steps do not collide with repository writers.
+    guidance_cand = yaml.safe_load(yaml.safe_dump(base))
+    guidance_cand["phases"][0]["steps"] = [
+        {
+            "id": "g-a",
+            "status": "pending",
+            "agent": "software-engineer",
+            "guidance": 'allowed_paths: ["src/shared.py"]',
+        },
+        {
+            "id": "g-b",
+            "status": "pending",
+            "agent": "software-engineer",
+            "guidance": 'allowed_paths: ["src/shared.py"]',
+        },
+    ]
+    _, verdict_guidance, _, _, _ = _run_adapter(tmp_path, base, guidance_cand)
+    assert verdict_guidance["decision"] == "reject"
+    assert "src/shared.py" in verdict_guidance["reason"]
+
+    grandfathered_more = yaml.safe_load(yaml.safe_dump(colliding))
+    grandfathered_more["phases"][0]["steps"][0]["description"] += '\nallowed_paths: ["crates/core/new_hub.rs"]'
+    grandfathered_more["phases"][0]["steps"][1]["description"] += '\nallowed_paths: ["crates/core/new_hub.rs"]'
+    _, verdict_more, _, _, _ = _run_adapter(tmp_path, colliding, grandfathered_more)
+    assert verdict_more["decision"] == "reject"
+    assert "new_hub.rs" in verdict_more["reason"]
+
+    runtime_only = yaml.safe_load(yaml.safe_dump(colliding))
+    runtime_only["phases"][0]["steps"][1]["repo_change_policy"] = "runtime_state_only"
+    _, verdict_runtime_only, _, _, _ = _run_adapter(tmp_path, base, runtime_only)
+    assert verdict_runtime_only["decision"] == "approve", verdict_runtime_only
 

@@ -325,6 +325,25 @@ def test_verifier_report_rejects_decorated_evidence_reference() -> None:
     )
 
 
+def test_findings_and_warnings_evidence_refs_must_resolve_to_root_evidence() -> None:
+    module = _load_module()
+
+    gate_warn = gate_report()
+    gate_warn["warnings"] = [{"note": "Non-blocking edge", "evidence_refs": ["receipt:missing"]}]
+    _, gate_warn_errors = module.validate_report(gate_warn, "gate", gate_binding())
+    assert "warnings[0].evidence_refs must be included in root evidence_refs" in gate_warn_errors
+
+    gate_warn["warnings"] = [{"note": "Non-blocking edge", "evidence_refs": ["receipt:req-1"]}]
+    assert module.validate_report(gate_warn, "gate", gate_binding()) == ("gate", [])
+
+    ver_fail = verifier_report()
+    ver_fail["verification_outcome"] = "DISPROVEN"
+    ver_fail["requirement_results"][0]["outcome"] = "DISPROVEN"
+    ver_fail["findings"] = [{"contradiction": "Mismatch", "evidence_refs": ["receipt:dangling"]}]
+    _, ver_errors = module.validate_report(ver_fail, "verifier", verifier_binding())
+    assert "findings[0].evidence_refs must be included in root evidence_refs" in ver_errors
+
+
 def test_invalid_enum_types_fail_closed_without_exception() -> None:
     module = _load_module()
 
