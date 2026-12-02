@@ -198,9 +198,17 @@ def test_bounded_entropy_prompt_caps_and_dse_conservation_contracts() -> None:
     assert r"\partial \mathcal{S}_{\text{local-coop}}" in global_text
     assert r"\partial \mathcal{S}_{\text{vendor-private}}" in global_text
     assert "Pareto" in global_text
+    assert "native execution substrate" in global_text
+    assert "independent degeneracy axes" in global_text
+    assert r"\forall x" not in global_text
+    assert "1-ULP" not in global_text
     assert "bespoke sub-engines" in global_text
     assert "no semantic conflation" in global_text
     assert r"\mathcal{A}_{\text{persisted/peer}}^{(t-1)}" in global_text
+
+    gate_text = (ROOT / "agents" / "gate-reviewer.caller-bound.md").read_text()
+    assert "native execution-substrate" in gate_text
+    assert "1-ULP" not in gate_text
 
     cas_path = ROOT / "skills" / "contract-and-simplicity" / "SKILL.md"
     cas_text = cas_path.read_text()
