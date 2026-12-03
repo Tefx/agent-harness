@@ -49,7 +49,7 @@ python3 scripts/sync_larva.py --check-policies DIR
 
 ## Pi Profile & Extensions
 
-- `pi/profile/settings.base.json` stores portable Pi defaults (`larva.defaultPersona: "general"`, `nunc.memoryTools: true`, `packages: ["npm:pi-larva@^0.8.12", "npm:pi-nunc@^0.3.7"]`, compaction overrides, retry settings) and excludes machine-local fields (per-device identifiers, `lastChangelogVersion`, `defaultProvider`, `defaultModel`).
+- `pi/profile/settings.base.json` stores portable Pi defaults (`larva.defaultPersona: "general"`, `nunc.memoryTools: true`, `packages: ["npm:pi-larva@^0.8.12", "npm:pi-nunc@^0.4.0"]`, compaction overrides, retry settings) and excludes machine-local fields (per-device identifiers, `lastChangelogVersion`, `defaultProvider`, `defaultModel`).
 - Public Core leaves project trust at Pi's default (`ask`) and does not set appearance, terminal, or model-picker preferences. An overlay may set those preferences.
 - `pi/larva/subagent-runtime.json` enables `builtin:mcp`, `builtin:codemode`, `builtin:tool-search`, `pi-agent:extensions/required-skill-router`, `pi-agent:extensions/provider-resilience`, and `pi-agent:npm/node_modules/pi-nunc` for bounded subagent execution.
 - `pi/scripts/vectl_plan_mutation_admission.py` and `pi/scripts/review_report_validator.py` are installed as executable scripts for Vectl Plan admission and `gate.report.v2` / `verifier.report.v2` validation.

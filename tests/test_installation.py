@@ -94,7 +94,7 @@ def test_overlay_install_then_public_reconciles_only_managed_assets(isolated_har
     settings = get(pi / "settings.json")
     assert settings["hostIdentity"] == "fixture-host"
     assert settings["nunc"] == {"extra": True} and "theme" not in settings
-    assert settings["packages"] == ["npm:pi-larva@^0.8.12", "npm:pi-nunc@^0.3.7", str(home / "local-plugin")]
+    assert settings["packages"] == ["npm:pi-larva@^0.8.12", "npm:pi-nunc@^0.4.0", str(home / "local-plugin")]
     assert get(pi / "trust.json") == {str(home / "projects"): False, str(home / "new-project"): True, "/custom": True}
     servers = get(pi / "mcp.json")["mcpServers"]
     assert set(servers) == {"local", "old-custom", "gateway", "vectl"}
@@ -243,7 +243,7 @@ def test_install_updates_outdated_npm_package_and_prunes_only_dead_children(isol
     env.update(PATH=str(bin_dir), PI_OFFLINE="0")
     modules = pi / "npm/node_modules"
     put(modules / "pi-larva/package.json", {"version": "0.8.9"})
-    put(modules / "pi-nunc/package.json", {"version": "0.3.10"})
+    put(modules / "pi-nunc/package.json", {"version": "0.4.10"})
 
     runtime = home / ".pi/larva/runtime"
     with subprocess.Popen([sys.executable, "-c", "pass"], env=env) as child:
