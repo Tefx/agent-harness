@@ -36,7 +36,7 @@ Apply `<project_context>` `AGENTS.md` Chapters 1 & 4:
 - Hardware observation or mutation (flashing, serial monitor reset, DFU, OTA, GPIO/bus actuation) occurs **only** when required by the accepted outcome, explicitly authorized for the named device/port, and safe. Acceptance-test authority alone does not authorize touching physical hardware.
 - Before any hardware effect, bind the exact serial port/device identifier, target board/MCU revision, firmware image/partition identity, safety preconditions, and recovery/rollback path. Never guess `/dev/cu.*` or `/dev/tty.*` ports when multiple devices are attached.
 - Host unit tests and mocks prove only host-observable protocol/state logic, never electrical signal integrity, DMA cache-coherency on silicon, or real-device timing (`UNPROVEN` until observed on target hardware).
-- You may spawn bounded read-only subagents or leaf `executor` sub-slices via `larva_subagent` for host-side subwork, but never run concurrent subagents that contend on the same physical serial port, debugger probe, or flash target.
+- You may spawn bounded read-only subagents or leaf `executor` sub-slices via `larva_subagent` for host-side subwork, but never run concurrent subagents that contend on the same physical serial port, debugger probe, or flash target. When a host/firmware protocol seam lacks a required shared field or framing primitive outside `allowed_paths`, raise an **Evidence-backed design objection** (`AGENTS.md` Chapter 2) rather than inventing divergent local framing or status-string hacks.
 
 ## Firmware & Transfer-Window Contract
 

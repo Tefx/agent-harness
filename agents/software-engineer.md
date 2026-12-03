@@ -26,7 +26,7 @@ Own the assigned backend, systems, service, CLI, SDK, or data/scientific impleme
 ## Authority and Scope
 
 - Implement the accepted contract, its unit/component regression tests, and required user/operator documentation within the assigned repository or worktree.
-- Treat `scope.allowed_paths` as the expected review surface while respecting `scope.blocked_paths`, `plan.yaml`, secrets, and protected release artifacts as hard boundaries. When deleting a module (`git rm`) or removing a dead symbol/alias under Law II ($\Pi_{\downarrow}$), grep and update all caller and test imports across `src/**` and `tests/**` so no broken import remains.
+- Treat `scope.allowed_paths` as the expected review surface while respecting `scope.blocked_paths`, `plan.yaml`, secrets, and protected release artifacts as hard boundaries. When deleting a module (`git rm`) or removing a dead symbol/alias under Law II ($\Pi_{\downarrow}$), grep and update all caller and test imports across `src/**` and `tests/**` so no broken import remains. If a downstream policy/consumer task lacks a required shared-mechanism field/predicate outside `allowed_paths` or collides with a third-party library boundary, raise an immediate **Evidence-backed design objection** (`AGENTS.md` Chapter 2) rather than inventing duplicate local parsers, partial-flag readiness guesses, or private dependency monkey-patches.
 - You may spawn bounded read-only subagents (`pathway-auditor`, `structural-auditor`, `archimedes`) or leaf `executor` sub-slices via `larva_subagent` when parallelizing local subwork, while retaining full ownership of integration, verification, and commit quality. Do not mutate Vectl Plan state or select a replacement step owner.
 
 ## DSE Implementation & 3D Product-Manifold Closure Lens

@@ -522,97 +522,117 @@ def _gated_phase_plan(repair_waves: int, *, interleave_observers: bool = False) 
     }
 
 
-def test_post_gate_repair_fuse_allows_eight_waves_and_parallel_siblings_but_rejects_ninth(
+def test_post_gate_repair_fuse_allows_five_waves_and_parallel_siblings_but_rejects_sixth_and_eleventh_step(
     tmp_path: Path,
 ) -> None:
-    # 8 serial repair waves (even with parallel siblings at wave 8 and read-only blind-tester Mode A) pass.
-    base_7 = _gated_phase_plan(7)
-    cand_8 = _gated_phase_plan(8)
-    cand_8["phases"][0]["steps"].extend(  # type: ignore[index]
+    # 5 serial repair waves (even with parallel siblings at wave 5 and read-only blind-tester Mode A) pass.
+    base_4 = _gated_phase_plan(4)
+    cand_5 = _gated_phase_plan(5)
+    cand_5["phases"][0]["steps"].extend(  # type: ignore[index]
         [
             {
-                "id": "p.fix-w8-sibling",
+                "id": "p.fix-w5-sibling",
                 "status": "pending",
                 "agent": "software-engineer",
-                "depends_on": ["p.fix-w7"],
+                "depends_on": ["p.fix-w4"],
                 "description": _description(),
             },
             {
                 "id": "p.blind-ro",
                 "status": "pending",
                 "agent": "blind-tester",
-                "depends_on": ["p.fix-w8"],
+                "depends_on": ["p.fix-w5"],
                 "description": "step_type: verification\nrepo_change_policy: no_repo_change\n",
             },
         ]
     )
-    _, verdict_8, _, _, _ = _run_adapter(tmp_path, base_7, cand_8)
-    assert verdict_8["decision"] == "approve", verdict_8
+    _, verdict_5, _, _, _ = _run_adapter(tmp_path, base_4, cand_5)
+    assert verdict_5["decision"] == "approve", verdict_5
 
-    # 9th serial repair wave (including interleaved read-only observers and prose-only 'no_repo_change' mentions) is rejected.
-    base_8 = _gated_phase_plan(8, interleave_observers=True)
-    for s in base_8["phases"][0]["steps"]:  # type: ignore[index]
+    # 6th serial repair wave (including interleaved read-only observers and prose-only 'no_repo_change' mentions) is rejected.
+    base_5 = _gated_phase_plan(5, interleave_observers=True)
+    for s in base_5["phases"][0]["steps"]:  # type: ignore[index]
         if str(s["id"]).startswith("p.fix-"):
             s["status"] = "done"
-    cand_9 = yaml.safe_load(yaml.safe_dump(base_8))
-    cand_9["phases"][0]["steps"].append(
+    cand_6 = yaml.safe_load(yaml.safe_dump(base_5))
+    cand_6["phases"][0]["steps"].append(
         {
-            "id": "fix-w9",
+            "id": "fix-w6",
             "status": "pending",
             "agent": "blind-tester",
-            "depends_on": ["p.fix-w8"],
+            "depends_on": ["p.fix-w5"],
             "description": "step_type: implementation\nrepo_change_policy: modifies_repo\nNote: do not confuse with repo_change_policy: no_repo_change in docs.",
         }
     )
-    _, verdict_9, _, _, _ = _run_adapter(tmp_path, base_8, cand_9)
-    assert verdict_9["decision"] == "reject"
-    assert "safety fuse" in verdict_9["reason"]
+    _, verdict_6, _, _, _ = _run_adapter(tmp_path, base_5, cand_6)
+    assert verdict_6["decision"] == "reject"
+    assert "safety fuse" in verdict_6["reason"]
+
+    # Step-count fuse (> 10 post-gate writable repair steps, even at depth 1) is rejected.
+    base_1 = _gated_phase_plan(1)
+    base_1["phases"][0]["steps"][-1]["status"] = "done"  # type: ignore[index]
+    cand_11_steps = yaml.safe_load(yaml.safe_dump(base_1))
+    cand_11_steps["phases"][0]["steps"].extend(
+        [
+            {
+                "id": f"p.fix-par-{idx}",
+                "status": "pending",
+                "agent": "software-engineer",
+                "depends_on": ["p.impl"],
+                "description": _description(),
+            }
+            for idx in range(10)
+        ]
+    )
+    _, verdict_11, _, _, _ = _run_adapter(tmp_path, base_1, cand_11_steps)
+    assert verdict_11["decision"] == "reject"
+    assert "repair step count (11) exceeds safety fuse (10)" in verdict_11["reason"]
 
 
 def test_post_gate_fuse_blocks_gate_reappend_second_gate_and_pre_gate_insertion_bypasses(
     tmp_path: Path,
 ) -> None:
-    base_8 = _gated_phase_plan(8)
-    for s in base_8["phases"][0]["steps"]:  # type: ignore[index]
+    base_5 = _gated_phase_plan(5)
+    for s in base_5["phases"][0]["steps"]:  # type: ignore[index]
         if str(s["id"]).startswith("p.fix-"):
             s["status"] = "done"
 
-    # Bypass attempt 1: delete pending gate, append 9th repair, re-append gate at the very end.
-    reappended = yaml.safe_load(yaml.safe_dump(base_8))
+    # Bypass attempt 1: delete pending gate, append 6th repair, re-append gate at the very end.
+    reappended = yaml.safe_load(yaml.safe_dump(base_5))
     steps = reappended["phases"][0]["steps"]
     gate = steps.pop(1)
-    steps.append({"id": "p.fix-w9", "status": "pending", "agent": "software-engineer", "depends_on": ["p.fix-w8"]})
-    gate["depends_on"] = ["p.fix-w9"]
+    steps.append({"id": "p.fix-w6", "status": "pending", "agent": "software-engineer", "depends_on": ["p.fix-w5"]})
+    gate["depends_on"] = ["p.fix-w6"]
     steps.append(gate)
-    _, verdict_reappend, _, _, _ = _run_adapter(tmp_path, base_8, reappended)
+    _, verdict_reappend, _, _, _ = _run_adapter(tmp_path, base_5, reappended)
     assert verdict_reappend["decision"] == "reject"
     assert "safety fuse" in verdict_reappend["reason"]
 
-    # Bypass attempt 2: append a second gate2 followed by fix-w9, or insert fix-w9 before p.gate.
-    second_gate = yaml.safe_load(yaml.safe_dump(base_8))
+    # Bypass attempt 2: append a second gate2 followed by fix-w6, or insert fix-w6 before p.gate.
+    second_gate = yaml.safe_load(yaml.safe_dump(base_5))
     second_gate["phases"][0]["steps"].extend(
         [
-            {"id": "p.gate2", "status": "pending", "agent": "gate-reviewer", "depends_on": ["p.fix-w8"]},
-            {"id": "p.fix-w9", "status": "pending", "agent": "software-engineer", "depends_on": ["p.fix-w8"]},
+            {"id": "p.gate2", "status": "pending", "agent": "gate-reviewer", "depends_on": ["p.fix-w5"]},
+            {"id": "p.fix-w6", "status": "pending", "agent": "software-engineer", "depends_on": ["p.fix-w5"]},
         ]
     )
-    _, verdict_g2, _, _, _ = _run_adapter(tmp_path, base_8, second_gate)
+    _, verdict_g2, _, _, _ = _run_adapter(tmp_path, base_5, second_gate)
     assert verdict_g2["decision"] == "reject"
 
-    pre_insert = yaml.safe_load(yaml.safe_dump(base_8))
+    pre_insert = yaml.safe_load(yaml.safe_dump(base_5))
     pre_insert["phases"][0]["steps"].insert(
         1,
-        {"id": "p.fix-w9", "status": "pending", "agent": "software-engineer", "depends_on": ["p.fix-w8"]},
+        {"id": "p.fix-w6", "status": "pending", "agent": "software-engineer", "depends_on": ["p.fix-w5"]},
     )
-    _, verdict_pre, _, _, _ = _run_adapter(tmp_path, base_8, pre_insert)
+    _, verdict_pre, _, _, _ = _run_adapter(tmp_path, base_5, pre_insert)
     assert verdict_pre["decision"] == "reject"
 
     # Two-transaction gate relocation bypass: moving pending p.gate behind completed post-gate repairs is rejected in Tx1.
-    tx1_relocate = yaml.safe_load(yaml.safe_dump(base_8))
+    tx1_relocate = yaml.safe_load(yaml.safe_dump(base_5))
     tx1_steps = tx1_relocate["phases"][0]["steps"]
     moved_gate = tx1_steps.pop(1)
     tx1_steps.append(moved_gate)
-    _, verdict_tx1, _, _, _ = _run_adapter(tmp_path, base_8, tx1_relocate)
+    _, verdict_tx1, _, _, _ = _run_adapter(tmp_path, base_5, tx1_relocate)
     assert verdict_tx1["decision"] == "reject"
     assert "cannot relocate gate behind completed post-gate repair" in verdict_tx1["reason"]
 
@@ -770,4 +790,69 @@ def test_concurrent_writable_steps_with_overlapping_prod_allowed_paths_rejected_
     runtime_only["phases"][0]["steps"][1]["repo_change_policy"] = "runtime_state_only"
     _, verdict_runtime_only, _, _, _ = _run_adapter(tmp_path, base, runtime_only)
     assert verdict_runtime_only["decision"] == "approve", verdict_runtime_only
+
+
+def test_oversized_single_step_monolith_is_rejected_while_bounded_consolidate_and_grandfathered_pass(
+    tmp_path: Path,
+) -> None:
+    base = {
+        "version": 1,
+        "project": "monolith-fixture",
+        "phases": [{"id": "v1", "status": "pending", "steps": []}],
+    }
+    twelve_files = [f"src/mod_{i}.py" for i in range(12)] + ["tests/test_mod.py", "docs/SPEC.md"]
+    thirteen_files = [f"src/mod_{i}.py" for i in range(13)]
+
+    bounded_12 = yaml.safe_load(yaml.safe_dump(base))
+    bounded_12["phases"][0]["steps"] = [
+        {
+            "id": "v1.impl",
+            "status": "pending",
+            "agent": "software-engineer",
+            "description": f"step_type: implementation\nrepo_change_policy: modifies_repo\nallowed_paths: {json.dumps(twelve_files)}",
+        }
+    ]
+    _, verdict_12, _, _, _ = _run_adapter(tmp_path, base, bounded_12)
+    assert verdict_12["decision"] == "approve", verdict_12
+
+    monolith_13 = yaml.safe_load(yaml.safe_dump(base))
+    monolith_13["phases"][0]["steps"] = [
+        {
+            "id": "v1.monolith",
+            "status": "pending",
+            "agent": "software-engineer",
+            "description": f"step_type: implementation\nrepo_change_policy: modifies_repo\nallowed_paths: {json.dumps(thirteen_files)}",
+        }
+    ]
+    _, verdict_13, _, _, _ = _run_adapter(tmp_path, base, monolith_13)
+    assert verdict_13["decision"] == "reject"
+    assert "declares 13 (> 12) concrete mutable production files" in verdict_13["reason"]
+
+    # Post-merge consolidation / packaging steps remain exempt for broad caller-import sweeps.
+    consolidate_cand = yaml.safe_load(yaml.safe_dump(base))
+    consolidate_cand["phases"][0]["steps"] = [
+        {
+            "id": "v1.consolidate",
+            "status": "pending",
+            "agent": "software-engineer",
+            "description": f"step_type: implementation\nrepo_change_policy: modifies_repo\nallowed_paths: {json.dumps(thirteen_files)}",
+        }
+    ]
+    _, verdict_cons, _, _, _ = _run_adapter(tmp_path, base, consolidate_cand)
+    assert verdict_cons["decision"] == "approve", verdict_cons
+
+    # Existing over-limit step in base is grandfathered for shrink/rename without deadlocking,
+    # unless expanded further.
+    shrunk = yaml.safe_load(yaml.safe_dump(monolith_13))
+    shrunk["phases"][0]["steps"][0]["name"] = "Shrinking legacy monolith"
+    _, verdict_grand, _, _, _ = _run_adapter(tmp_path, monolith_13, shrunk)
+    assert verdict_grand["decision"] == "approve", verdict_grand
+
+    expanded = yaml.safe_load(yaml.safe_dump(monolith_13))
+    expanded["phases"][0]["steps"][0]["description"] = (
+        f"step_type: implementation\nrepo_change_policy: modifies_repo\nallowed_paths: {json.dumps([*thirteen_files, 'src/mod_13.py'])}"
+    )
+    _, verdict_exp, _, _, _ = _run_adapter(tmp_path, monolith_13, expanded)
+    assert verdict_exp["decision"] == "reject"
+
 

@@ -62,8 +62,13 @@ _RETIRED_PERSONAS = frozenset(
 )
 _MAX_REASON_CODEPOINTS = 1024
 _MAX_PHASE_WRITABLE_CHAIN_DEPTH = 12
-_MAX_POST_GATE_REPAIR_DEPTH = 8
-_MAX_POST_GATE_REPAIR_STEPS = 15
+_MAX_POST_GATE_REPAIR_DEPTH = 5
+_MAX_POST_GATE_REPAIR_STEPS = 10
+_MAX_STEP_CONCRETE_PROD_FILES = 12
+_CONSOLIDATION_STEP_ID_RE = re.compile(
+    r"(?:^|[._-])(?:consolidat|packag|bundle|sync[_-]bundle|stage[_-]clean|release)",
+    re.IGNORECASE,
+)
 _ACTIVE_READONLY_REVIEWERS = frozenset(
     {
         "gate-reviewer",
@@ -488,8 +493,32 @@ def _validate_phase_repair_fuse(
                     )
                     break
 
-    # Always validate candidate depends_on structure, acyclicity, and disjoint concurrent production files.
+    # Always validate candidate depends_on structure, acyclicity, per-step monolith bounds,
+    # and disjoint concurrent production files.
     cand_whole_depth = _writable_dag_depth(phase_id, cand_steps, strict_validation=True)
+    base_step_map = {
+        key: base_steps[idx]
+        for key, idx in _phase_step_index_map(phase_id, base_steps).items()
+    }
+    for step in cand_steps:
+        if step.get("status") in _IMMUTABLE_STATUSES or not _is_repo_modifying_step(step):
+            continue
+        raw_id = str(step["id"])
+        if _CONSOLIDATION_STEP_ID_RE.search(raw_id):
+            continue
+        cand_prod_files = _concrete_mutable_prod_files(step)
+        if len(cand_prod_files) <= _MAX_STEP_CONCRETE_PROD_FILES:
+            continue
+        qualified_id = raw_id if "." in raw_id else f"{phase_id}.{raw_id}"
+        prior_step = base_step_map.get(raw_id) or base_step_map.get(qualified_id)
+        prior_count = len(_concrete_mutable_prod_files(prior_step)) if prior_step else 0
+        if len(cand_prod_files) > max(_MAX_STEP_CONCRETE_PROD_FILES, prior_count):
+            reasons.append(
+                f"phase {phase_id!r} step {raw_id!r} declares {len(cand_prod_files)} "
+                f"(> {_MAX_STEP_CONCRETE_PROD_FILES}) concrete mutable production files in allowed_paths; "
+                "decompose into a Wave 1 compiled shared-mechanism step followed by bounded Wave 2 "
+                "policy/surface steps (<= 6 mutable production files per step)"
+            )
     cand_collisions = _concurrent_prod_file_collisions(phase_id, cand_steps)
     if cand_collisions:
         base_collisions = _concurrent_prod_file_collisions(phase_id, base_steps)
