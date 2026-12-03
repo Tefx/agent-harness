@@ -21,40 +21,36 @@ const { isContextOverflow, isRetryableAssistantError } = await jiti.import("@ear
 const mod = await jiti.import(fileURLToPath(new URL("../../pi/extensions/provider-resilience/index.ts", import.meta.url)));
 const {
   default: providerResilienceExtension,
-  ORCHESTRATOR_COMPACT_THRESHOLD_TOKENS,
-  ORCHESTRATOR_PERSONA_ID,
-  ARCHITECT_COMPACT_THRESHOLD_TOKENS,
-  ARCHITECT_PERSONA_ID,
-  activePersonaCompactThreshold,
+  LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS,
+  MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS,
+  isLarvaSubagentProcess,
+  resolveIdleCompactThresholdTokens,
   MAX_SILENT_STOP_RETRIES,
   MAX_VERTEX_MALFORMED_RETRIES,
   hasNonEmptyTextOrToolCall,
-  latestCommittedPersonaId,
-  extractActivePersonaSpecId,
 } = mod;
 
 function setupExtension({
-  branch = [],
-  resolvedSystemPrompt = null,
   sessionId = "sess-1",
   leafId = "leaf-1",
   tokens = 0,
   idle = true,
   pendingMessages = false,
   contextWindow = 1_048_576,
+  mode = "tui",
+  env = {},
 } = {}) {
   const handlers = new Map();
-  const eventListeners = new Map();
   let compactCalls = [];
   let state = {
-    branch,
-    resolvedSystemPrompt,
     sessionId,
     leafId,
     tokens,
     idle,
     pendingMessages,
     contextWindow,
+    mode,
+    env: { ...env },
     thinkingLevel: "high",
   };
 
@@ -67,30 +63,23 @@ function setupExtension({
     setThinkingLevel: (level) => {
       state.thinkingLevel = level;
     },
-    events: {
-      on: (name, fn) => {
-        if (!eventListeners.has(name)) eventListeners.set(name, []);
-        eventListeners.get(name).push(fn);
-      },
-      emit: (name, payload) => {
-        if (name === "larva:resolve-system-prompt:v1" && state.resolvedSystemPrompt !== null) {
-          payload.reply(state.resolvedSystemPrompt);
-        }
-        for (const fn of eventListeners.get(name) ?? []) {
-          fn(payload);
-        }
-      },
-    },
   };
 
+  let customModel = undefined;
   const ctx = {
-    model: { provider: "google-vertex", id: "gemini-4-hydrogen", contextWindow: state.contextWindow },
+    get mode() {
+      return state.mode;
+    },
+    get model() {
+      return customModel ?? { provider: "google-vertex", id: "gemini-4-hydrogen", contextWindow: state.contextWindow };
+    },
+    set model(val) {
+      customModel = val;
+    },
     sessionManager: {
-      getBranch: () => state.branch,
       getSessionId: () => state.sessionId,
       getLeafId: () => state.leafId,
     },
-    getSystemPrompt: () => "base prompt",
     isIdle: () => state.idle,
     hasPendingMessages: () => state.pendingMessages,
     getContextUsage: () => ({ tokens: state.tokens }),
@@ -99,7 +88,7 @@ function setupExtension({
     },
   };
 
-  providerResilienceExtension(pi);
+  providerResilienceExtension(pi, state.env);
 
   async function emit(name, event) {
     let result;
@@ -113,28 +102,21 @@ function setupExtension({
   return { emit, ctx, state, compactCalls };
 }
 
-function activePromptWithPersona(personaId) {
-  return `preamble\n<!-- larva:active-persona:begin -->\n<!-- larva-spec: ${personaId}@sha256:abc -->\n<!-- larva:active-persona:end -->`;
-}
-
-test("helper parsing distinguishes empty/thinking-only content from text/tool calls", () => {
+test("helper parsing distinguishes empty/thinking-only content and resolves window/subagent thresholds", () => {
   assert.equal(hasNonEmptyTextOrToolCall([]), false);
   assert.equal(hasNonEmptyTextOrToolCall([{ type: "thinking", thinking: "hmm" }]), false);
   assert.equal(hasNonEmptyTextOrToolCall([{ type: "text", text: "   \n " }]), false);
   assert.equal(hasNonEmptyTextOrToolCall([{ type: "text", text: "ok" }]), true);
   assert.equal(hasNonEmptyTextOrToolCall([{ type: "toolCall", id: "1", name: "read", arguments: {} }]), true);
 
-  assert.equal(
-    latestCommittedPersonaId([
-      { type: "custom", customType: "larva-active-persona-commit", data: { persona_id: "general" } },
-      { type: "custom", customType: "larva-active-persona-commit", data: { persona_id: "vectl-orchestrator" } },
-    ]),
-    "vectl-orchestrator",
-  );
-  assert.equal(
-    extractActivePersonaSpecId("<!-- larva-spec: vectl-orchestrator@abc -->\n" + activePromptWithPersona("structural-auditor")),
-    "structural-auditor",
-  );
+  assert.equal(isLarvaSubagentProcess({}), false);
+  assert.equal(isLarvaSubagentProcess({ LARVA_PI_LAUNCHED: "1" }), true);
+  assert.equal(isLarvaSubagentProcess({ LARVA_PI_SUBAGENT_DEPTH: "1" }), true);
+
+  assert.equal(resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 1_048_576 } }, {}), LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS);
+  assert.equal(resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 400_000 } }, {}), MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS);
+  assert.equal(resolveIdleCompactThresholdTokens({ mode: "rpc", model: { contextWindow: 1_048_576 } }, {}), null);
+  assert.equal(resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 1_048_576 } }, { LARVA_PI_LAUNCHED: "1" }), null);
 });
 
 test("413 image errors are normalized BEFORE retry checks and never match overflow or retry", async () => {
@@ -305,33 +287,38 @@ test("google-vertex MALFORMED_FUNCTION_CALL and MALFORMED_RESPONSE retry up to M
   );
 });
 
-test("agent_settled enforces dual orchestrator verification, temporary-borrow fail-closed, delay, leaf guard, and callback lock", async () => {
+test("agent_settled compacts interactive TUI sessions by model contextWindow, skips Larva subagents and non-TUI modes, and enforces leaf/cooldown/in-flight guards", async () => {
   const { emit, state, compactCalls } = setupExtension({
-    branch: [{ type: "custom", customType: "larva-active-persona-commit", data: { persona_id: ORCHESTRATOR_PERSONA_ID } }],
-    resolvedSystemPrompt: { status: "ok", systemPrompt: activePromptWithPersona(ORCHESTRATOR_PERSONA_ID) },
-    tokens: ORCHESTRATOR_COMPACT_THRESHOLD_TOKENS + 1,
+    tokens: LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS + 1,
+    contextWindow: 1_048_576,
   });
 
-  state.resolvedSystemPrompt = { status: "ok", systemPrompt: activePromptWithPersona("structural-auditor") };
+  // Larva subagent child processes must never run proactive idle compaction
+  state.env.LARVA_PI_LAUNCHED = "1";
   await emit("agent_settled", { aborted: false });
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(compactCalls.length, 0);
+  delete state.env.LARVA_PI_LAUNCHED;
 
-  state.resolvedSystemPrompt = null;
+  // Non-TUI modes (`rpc` / batch) must skip proactive idle compaction
+  state.mode = "rpc";
   await emit("agent_settled", { aborted: false });
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(compactCalls.length, 0);
+  state.mode = "tui";
 
-  state.resolvedSystemPrompt = { status: "ok", systemPrompt: activePromptWithPersona(ORCHESTRATOR_PERSONA_ID) };
+  // Leaf advancement before settle delay cancels stale settle trigger
   await emit("agent_settled", { aborted: false });
   state.leafId = "leaf-2";
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(compactCalls.length, 0);
 
+  // Settled 1M-window TUI session above 260K compacts once
   await emit("agent_settled", { aborted: false });
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(compactCalls.length, 1);
 
+  // In-flight lock + 60s cooldown block immediate re-compaction
   state.leafId = "leaf-3";
   await emit("agent_settled", { aborted: false });
   await new Promise((r) => setTimeout(r, 80));
@@ -343,23 +330,34 @@ test("agent_settled enforces dual orchestrator verification, temporary-borrow fa
   assert.equal(compactCalls.length, 1);
 });
 
-test("agent_settled applies higher ARCHITECT_COMPACT_THRESHOLD_TOKENS for software-architect", async () => {
-  const { emit, state, compactCalls } = setupExtension({
-    branch: [{ type: "custom", customType: "larva-active-persona-commit", data: { persona_id: ARCHITECT_PERSONA_ID } }],
-    resolvedSystemPrompt: { status: "ok", systemPrompt: activePromptWithPersona(ARCHITECT_PERSONA_ID) },
-    tokens: ORCHESTRATOR_COMPACT_THRESHOLD_TOKENS + 50_000,
+test("agent_settled applies 220K threshold for 400K-window GPT models and 260K threshold for 1M-window models across all interactive personas", async () => {
+  // 400K-window model (`openai/gpt-6.2-sol` / `astra`)
+  const gpt = setupExtension({
+    contextWindow: 400_000,
+    tokens: MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS,
   });
-
-  // Below architect threshold (400K < 500K): must not compact
-  await emit("agent_settled", { aborted: false });
+  await gpt.emit("agent_settled", { aborted: false });
   await new Promise((r) => setTimeout(r, 80));
-  assert.equal(compactCalls.length, 0);
+  assert.equal(gpt.compactCalls.length, 0);
 
-  // Above architect threshold (500_001 > 500K): must compact once
-  state.tokens = ARCHITECT_COMPACT_THRESHOLD_TOKENS + 1;
-  await emit("agent_settled", { aborted: false });
+  gpt.state.tokens = MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS + 1;
+  await gpt.emit("agent_settled", { aborted: false });
   await new Promise((r) => setTimeout(r, 80));
-  assert.equal(compactCalls.length, 1);
+  assert.equal(gpt.compactCalls.length, 1);
+
+  // 1M-window model (`gemini-4-*` / `openrouter/openai/gpt-6.2-*`) does NOT compact at 220,001, compacts above 260,000
+  const large = setupExtension({
+    contextWindow: 1_050_000,
+    tokens: MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS + 20_000,
+  });
+  await large.emit("agent_settled", { aborted: false });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(large.compactCalls.length, 0);
+
+  large.state.tokens = LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS + 1;
+  await large.emit("agent_settled", { aborted: false });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(large.compactCalls.length, 1);
 });
 
 test("google-vertex blocks leaked turn-boundary / Human: imitation in message_end (retry then strip) and scrubs context", async () => {
@@ -686,8 +684,8 @@ test("google-vertex silently strips trailing ]# suffixes without error retry, an
   assert.equal(malformedWithCompleteText.message.stopReason, "stop");
   assert.equal(malformedWithCompleteText.message.errorMessage, undefined);
 
-  // 2. Empty length stop (thinking consumed all 65,536 tokens, text=0) steps down thinking high -> medium -> low,
-  //    converts to retryable server_error, and restores original thinking level on success
+  // 2. Empty length stop (thinking consumed all output tokens, text=0) converts to retryable server_error
+  //    WITHOUT implicitly mutating the user's selected thinkingLevel
   state.thinkingLevel = "high";
   const emptyLengthMsg = {
     role: "assistant",
@@ -699,14 +697,13 @@ test("google-vertex silently strips trailing ]# suffixes without error retry, an
   const retry1 = await emit("message_end", { message: { ...emptyLengthMsg } });
   assert.equal(retry1?.message.stopReason, "error");
   assert.equal(isRetryableAssistantError(retry1.message), true);
-  assert.equal(state.thinkingLevel, "medium");
+  assert.equal(state.thinkingLevel, "high");
 
   const retry2 = await emit("message_end", { message: { ...emptyLengthMsg } });
   assert.equal(retry2?.message.stopReason, "error");
   assert.equal(isRetryableAssistantError(retry2.message), true);
-  assert.equal(state.thinkingLevel, "low");
+  assert.equal(state.thinkingLevel, "high");
 
-  // Once the retry succeeds with non-empty text, original thinking level ("high") is restored
   const successAfterRetry = await emit("message_end", {
     message: {
       role: "assistant",
@@ -870,94 +867,22 @@ test("marker-free dedup requires exact whole-block equality", () => {
   assert.equal(exactRes.text, exactBlock);
 });
 
-test("Pi's intermediate agent_end preserves the retry budget and downgrade until settlement", async () => {
+test("Pi's intermediate agent_end preserves the retry budget until settlement without mutating thinkingLevel", async () => {
   const { emit, state } = setupExtension();
   state.thinkingLevel = "high";
   const message = { role: "assistant", provider: "google-vertex", stopReason: "length", content: [] };
   const first = await emit("message_end", { message });
   assert.match(first.message.errorMessage, /attempt 1\//);
   await emit("agent_end", { messages: [first.message] });
-  assert.equal(state.thinkingLevel, "medium");
+  assert.equal(state.thinkingLevel, "high");
   const second = await emit("message_end", { message });
   assert.match(second.message.errorMessage, /attempt 2\//);
-  assert.equal(state.thinkingLevel, "low");
+  assert.equal(state.thinkingLevel, "high");
   await emit("agent_end", { messages: [second.message] });
+  const exhausted = await emit("message_end", { message });
+  assert.match(exhausted.message.errorMessage, /after 2 retries/);
+  assert.equal(state.thinkingLevel, "high");
   await emit("agent_settled", { aborted: false });
   assert.equal(state.thinkingLevel, "high");
   await emit("session_shutdown", {});
-});
-
-test("run-scoped Gemini length downgrade restores original thinking level on abort, terminal error, agent_end, session_shutdown iff still at extension-set level", async () => {
-  const emptyLengthMsg = {
-    role: "assistant",
-    provider: "google-vertex",
-    stopReason: "length",
-    content: [{ type: "thinking", thinking: "thought" }],
-  };
-
-  // 1. Restore on abort (stopReason: "aborted")
-  {
-    const { emit, state } = setupExtension();
-    state.thinkingLevel = "high";
-    await emit("message_end", { message: { ...emptyLengthMsg } });
-    assert.equal(state.thinkingLevel, "medium");
-    await emit("message_end", { message: { role: "assistant", provider: "google-vertex", stopReason: "aborted", content: [] } });
-    assert.equal(state.thinkingLevel, "high");
-  }
-
-  // 2. Restore on terminal error (non-retryable error)
-  {
-    const { emit, state } = setupExtension();
-    state.thinkingLevel = "high";
-    await emit("message_end", { message: { ...emptyLengthMsg } });
-    assert.equal(state.thinkingLevel, "medium");
-    await emit("message_end", {
-      message: {
-        role: "assistant",
-        provider: "google-vertex",
-        stopReason: "error",
-        errorMessage: "400 Bad Request: invalid argument",
-        content: [],
-      },
-    });
-    assert.equal(state.thinkingLevel, "high");
-  }
-
-  // 3. Restore on agent_end
-  {
-    const { emit, state } = setupExtension();
-    state.thinkingLevel = "high";
-    await emit("message_end", { message: { ...emptyLengthMsg } });
-    assert.equal(state.thinkingLevel, "medium");
-    await emit("agent_end", { messages: [] });
-    assert.equal(state.thinkingLevel, "high");
-  }
-
-  // 4. Restore on session_shutdown
-  {
-    const { emit, state } = setupExtension();
-    state.thinkingLevel = "high";
-    await emit("message_end", { message: { ...emptyLengthMsg } });
-    assert.equal(state.thinkingLevel, "medium");
-    await emit("session_shutdown", { reason: "quit" });
-    assert.equal(state.thinkingLevel, "high");
-  }
-
-  // 5. Do NOT overwrite if thinking level was changed away from extension-set level
-  for (const trigger of [
-    async (emit) => emit("message_end", { message: { role: "assistant", provider: "google-vertex", stopReason: "aborted", content: [] } }),
-    async (emit) => emit("message_end", { message: { role: "assistant", provider: "google-vertex", stopReason: "error", errorMessage: "400 Bad Request", content: [] } }),
-    async (emit) => emit("agent_end", { messages: [] }),
-    async (emit) => emit("session_shutdown", { reason: "quit" }),
-  ]) {
-    const { emit, state } = setupExtension();
-    state.thinkingLevel = "high";
-    await emit("message_end", { message: { ...emptyLengthMsg } });
-    assert.equal(state.thinkingLevel, "medium");
-    state.thinkingLevel = "xhigh";
-    await emit("message_end", { message: { ...emptyLengthMsg } });
-    assert.equal(state.thinkingLevel, "xhigh");
-    await trigger(emit);
-    assert.equal(state.thinkingLevel, "xhigh");
-  }
 });

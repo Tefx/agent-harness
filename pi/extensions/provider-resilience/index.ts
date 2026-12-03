@@ -2,22 +2,14 @@ import { existsSync } from "node:fs";
 import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-export const ORCHESTRATOR_PERSONA_ID = "vectl-orchestrator";
-export const ORCHESTRATOR_COMPACT_THRESHOLD_TOKENS = 350_000;
-export const ARCHITECT_PERSONA_ID = "software-architect";
-export const ARCHITECT_COMPACT_THRESHOLD_TOKENS = 500_000;
-export const PERSONA_COMPACT_THRESHOLD_TOKENS: Readonly<Record<string, number>> = {
-  [ORCHESTRATOR_PERSONA_ID]: ORCHESTRATOR_COMPACT_THRESHOLD_TOKENS,
-  [ARCHITECT_PERSONA_ID]: ARCHITECT_COMPACT_THRESHOLD_TOKENS,
-};
-export const ORCHESTRATOR_COMPACT_COOLDOWN_MS = 60_000;
-export const ORCHESTRATOR_SETTLE_DELAY_MS = 50;
+export const LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS = 260_000;
+export const MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS = 220_000;
+export const LARGE_WINDOW_MIN_CONTEXT_TOKENS = 800_000;
+export const IDLE_COMPACT_COOLDOWN_MS = 60_000;
+export const IDLE_SETTLE_DELAY_MS = 50;
 export const MAX_SILENT_STOP_RETRIES = 2;
 export const MAX_VERTEX_MALFORMED_RETRIES = 2;
 
-const LARVA_ACTIVE_PERSONA_BEGIN = "<!-- larva:active-persona:begin -->";
-const LARVA_ACTIVE_PERSONA_END = "<!-- larva:active-persona:end -->";
-const LARVA_RESOLVE_SYSTEM_PROMPT_EVENT = "larva:resolve-system-prompt:v1";
 const IMAGE_SIZE_ERROR_RE = /\b413\b[\s\S]*Downloaded image content cannot exceed/i;
 const LEADING_413_PREFIX_RE = /^(?:(?:OpenRouter|Provider|Google|Vertex|[\w -]+)\s+API\s+error\s*\(413\):\s*|413(?:\s*:|\s+|$))/i;
 const OPENROUTER_RETRYABLE_GAP_RE = /Provider finish_reason:\s*error|JSON error injected into SSE stream/i;
@@ -377,17 +369,6 @@ type AssistantMessageLike = {
   [key: string]: unknown;
 };
 
-type BranchEntryLike = {
-  type?: unknown;
-  customType?: unknown;
-  data?: unknown;
-};
-
-type ResolvePromptResultLike = {
-  status?: unknown;
-  systemPrompt?: unknown;
-};
-
 export function hasNonEmptyTextOrToolCall(content: unknown): boolean {
   if (typeof content === "string") {
     return content.trim().length > 0;
@@ -461,77 +442,29 @@ export function normalizeOversizedImageError(errorMessage: string): string {
   return `OpenRouter image payload rejected (HTTP_413_IMAGE_LIMIT): ${stripped || "Downloaded image content exceeds provider limit."}`;
 }
 
-export function latestCommittedPersonaId(entries: readonly BranchEntryLike[]): string | null {
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    const entry = entries[i];
-    if (entry?.type !== "custom" || entry.customType !== "larva-active-persona-commit") continue;
-    if (!entry.data || typeof entry.data !== "object") continue;
-    const personaId = (entry.data as { persona_id?: unknown }).persona_id;
-    if (typeof personaId === "string" && personaId.trim().length > 0) {
-      return personaId.trim();
-    }
-  }
-  return null;
+export function isLarvaSubagentProcess(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.LARVA_PI_LAUNCHED === "1" || Number(env.LARVA_PI_SUBAGENT_DEPTH) > 0;
 }
 
-export function extractActivePersonaSpecId(systemPrompt: string): string | null {
-  const beginIdx = systemPrompt.indexOf(LARVA_ACTIVE_PERSONA_BEGIN);
-  if (beginIdx < 0) return null;
-  const afterBegin = beginIdx + LARVA_ACTIVE_PERSONA_BEGIN.length;
-  const endIdx = systemPrompt.indexOf(LARVA_ACTIVE_PERSONA_END, afterBegin);
-  if (endIdx < 0) return null;
-  const block = systemPrompt.slice(afterBegin, endIdx);
-  const match = block.match(/<!--\s*larva-spec:\s*([^\s@>]+)@/);
-  return match?.[1] ?? null;
-}
-
-export function activePersonaCompactThreshold(
-  pi: Pick<ExtensionAPI, "events">,
-  ctx: Pick<ExtensionContext, "sessionManager" | "getSystemPrompt">,
+export function resolveIdleCompactThresholdTokens(
+  ctx: Pick<ExtensionContext, "model"> & { mode?: unknown },
+  env: NodeJS.ProcessEnv = process.env,
 ): number | null {
-  const branch = ctx.sessionManager.getBranch() as BranchEntryLike[];
-  const committed = latestCommittedPersonaId(branch);
-  if (!committed || !Object.prototype.hasOwnProperty.call(PERSONA_COMPACT_THRESHOLD_TOKENS, committed)) {
+  if (isLarvaSubagentProcess(env)) return null;
+  if (ctx.mode !== undefined && ctx.mode !== "tui") return null;
+  const contextWindow = ctx.model?.contextWindow;
+  if (typeof contextWindow !== "number" || !Number.isFinite(contextWindow) || contextWindow <= 0) {
     return null;
   }
-
-  let resolvedPrompt: string | null = null;
-  try {
-    pi.events.emit(LARVA_RESOLVE_SYSTEM_PROMPT_EVENT, {
-      scope: "main",
-      systemPrompt: ctx.getSystemPrompt(),
-      reply: (result: ResolvePromptResultLike) => {
-        if (result && result.status === "ok" && typeof result.systemPrompt === "string") {
-          resolvedPrompt = result.systemPrompt;
-        }
-      },
-    });
-  } catch {
-    return null;
-  }
-
-  if (typeof resolvedPrompt !== "string") {
-    return null;
-  }
-  const active = extractActivePersonaSpecId(resolvedPrompt);
-  if (active !== committed) {
-    return null;
-  }
-  return PERSONA_COMPACT_THRESHOLD_TOKENS[committed] ?? null;
+  return contextWindow >= LARGE_WINDOW_MIN_CONTEXT_TOKENS
+    ? LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS
+    : MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS;
 }
 
-function stepDownThinkingLevel(current: string | undefined): "medium" | "low" | null {
-  if (current === "max" || current === "xhigh" || current === "high") return "medium";
-  if (current === "medium") return "low";
-  return null;
-}
-
-export default function providerResilienceExtension(pi: ExtensionAPI) {
+export default function providerResilienceExtension(pi: ExtensionAPI, env: NodeJS.ProcessEnv = process.env) {
   let silentStopRetries = 0;
   let vertexMalformedRetries = 0;
   let geminiRoleLeakRetries = 0;
-  type ThinkingLevel = ReturnType<ExtensionAPI["getThinkingLevel"]>;
-  let thinkingDowngrade: { original: ThinkingLevel; applied: ThinkingLevel } | undefined;
   let compactionInFlight = false;
   let lastCompactLeafId: string | undefined;
   let lastCompactAttemptAt = 0;
@@ -544,24 +477,10 @@ export default function providerResilienceExtension(pi: ExtensionAPI) {
     }
   };
 
-  const restoreDowngradedThinkingLevel = () => {
-    const downgrade = thinkingDowngrade;
-    thinkingDowngrade = undefined;
-    if (!downgrade) return;
-    try {
-      if (pi.getThinkingLevel?.() === downgrade.applied) {
-        pi.setThinkingLevel?.(downgrade.original);
-      }
-    } catch {
-      // Ignore if session/runner does not support dynamic thinking level changes
-    }
-  };
-
   const resetRetryCounters = () => {
     silentStopRetries = 0;
     vertexMalformedRetries = 0;
     geminiRoleLeakRetries = 0;
-    restoreDowngradedThinkingLevel();
   };
 
   const resetSessionState = () => {
@@ -591,7 +510,7 @@ export default function providerResilienceExtension(pi: ExtensionAPI) {
 
   pi.on("agent_end", async (event, ctx) => {
     // Pi also emits agent_end between attempts, before deciding on native retry.
-    // Keep the counters and thinking level until that retry sequence settles.
+    // Keep the retry counters until that retry sequence settles.
     const last = event.messages.findLast((message) => message.role === "assistant");
     if (last?.role === "assistant" && last.stopReason === "error" &&
         !isContextOverflow(last, ctx.model?.contextWindow) && isRetryableAssistantError(last)) {
@@ -641,9 +560,6 @@ export default function providerResilienceExtension(pi: ExtensionAPI) {
 
     const errorMessage = typeof msg.errorMessage === "string" ? msg.errorMessage : "";
     if (errorMessage.includes("Nunc local ")) {
-      if (msg.stopReason === "error") {
-        restoreDowngradedThinkingLevel();
-      }
       return;
     }
 
@@ -749,18 +665,6 @@ export default function providerResilienceExtension(pi: ExtensionAPI) {
 
         silentStopRetries += 1;
         if (silentStopRetries <= MAX_SILENT_STOP_RETRIES) {
-          if (
-            effectiveMsg.stopReason === "length" &&
-            typeof pi.getThinkingLevel === "function" &&
-            typeof pi.setThinkingLevel === "function"
-          ) {
-            const currentLevel = pi.getThinkingLevel();
-            const nextLevel = stepDownThinkingLevel(currentLevel);
-            if (nextLevel && (!thinkingDowngrade || currentLevel === thinkingDowngrade.applied)) {
-              pi.setThinkingLevel(nextLevel);
-              thinkingDowngrade = { original: thinkingDowngrade?.original ?? currentLevel, applied: nextLevel };
-            }
-          }
           return {
             message: {
               ...effectiveMsg,
@@ -770,7 +674,6 @@ export default function providerResilienceExtension(pi: ExtensionAPI) {
           };
         }
 
-        restoreDowngradedThinkingLevel();
         return {
           message: {
             ...effectiveMsg,
@@ -798,7 +701,6 @@ export default function providerResilienceExtension(pi: ExtensionAPI) {
 
           const original = msg as Parameters<typeof isRetryableAssistantError>[0];
           if (isContextOverflow(original, ctx.model?.contextWindow)) {
-            restoreDowngradedThinkingLevel();
             return;
           }
           if (isRetryableAssistantError(original)) {
@@ -816,18 +718,12 @@ export default function providerResilienceExtension(pi: ExtensionAPI) {
             }
           }
 
-          restoreDowngradedThinkingLevel();
           return {
             message: {
               ...msg,
               errorMessage: `${errorMessage} (after ${MAX_VERTEX_MALFORMED_RETRIES} retries)`,
             } as unknown as typeof event.message,
           };
-        }
-
-        const original = msg as Parameters<typeof isRetryableAssistantError>[0];
-        if (isContextOverflow(original, ctx.model?.contextWindow) || !isRetryableAssistantError(original)) {
-          restoreDowngradedThinkingLevel();
         }
       }
     }
@@ -847,14 +743,14 @@ export default function providerResilienceExtension(pi: ExtensionAPI) {
       if (ctx.sessionManager.getSessionId() !== sessionId) return;
       if ((ctx.sessionManager.getLeafId() ?? "") !== leafId) return;
       if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
-      const thresholdTokens = activePersonaCompactThreshold(pi, ctx);
+      const thresholdTokens = resolveIdleCompactThresholdTokens(ctx, env);
       if (thresholdTokens === null) return;
 
       const tokens = ctx.getContextUsage()?.tokens ?? 0;
       if (tokens <= thresholdTokens) return;
       if (leafId === lastCompactLeafId) return;
       const now = Date.now();
-      if (now - lastCompactAttemptAt < ORCHESTRATOR_COMPACT_COOLDOWN_MS) return;
+      if (now - lastCompactAttemptAt < IDLE_COMPACT_COOLDOWN_MS) return;
 
       compactionInFlight = true;
       lastCompactLeafId = leafId;
@@ -872,6 +768,6 @@ export default function providerResilienceExtension(pi: ExtensionAPI) {
       } catch {
         compactionInFlight = false;
       }
-    }, ORCHESTRATOR_SETTLE_DELAY_MS);
+    }, IDLE_SETTLE_DELAY_MS);
   });
 }

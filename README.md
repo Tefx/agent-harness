@@ -33,7 +33,7 @@ Any rule that can be checked deterministically is enforced in runtime code rathe
 - **Immutable plan history & repair safety fuse** (`pi/scripts/vectl_plan_mutation_admission.py`): Rejects edits to completed or rejected plan history, blocks retired agent assignments, and bounds runaway post-gate repair loops before Vectl commits a mutation.
 - **Compiled tool locks** (`scripts/sync_larva.py` + Larva): Compiles per-role tool policies so read-only reviewers, planners, and architects cannot mutate files at runtime.
 - **Required-skill & black-box isolation gate** (`pi/extensions/required-skill-router`): Blocks file mutations on tasks tagged `[REQUIRES_SKILL: ...]` until the required `SKILL.md` is loaded via `read`, and mechanically enforces `blind-tester`'s ($\Gamma_5$) information barrier against reading internal `src/` implementation files.
-- **Provider resilience** (`pi/extensions/provider-resilience`): Handles cross-model signature compatibility, strips streamed boundary artifacts, and recovers from exhausted reasoning budgets automatically.
+- **Provider resilience** (`pi/extensions/provider-resilience`): Handles cross-model signature compatibility, strips streamed boundary artifacts, recovers from transient empty/malformed stream stops without mutating user-selected reasoning effort, and schedules window-calibrated idle compaction on interactive sessions.
 
 ### 4. Clean Context, Separated Stances, and Swappable Slots
 

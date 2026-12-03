@@ -12,6 +12,12 @@
       "google-vertex/gemini-4-neon": {
         "reserveTokens": 200000
       },
+      "openai/gpt-6.2-astra": {
+        "reserveTokens": 80000
+      },
+      "openai/gpt-6.2-sol": {
+        "reserveTokens": 80000
+      },
       "openrouter/google/gemini-4-carbon": {
         "reserveTokens": 200000
       },
@@ -19,6 +25,12 @@
         "reserveTokens": 200000
       },
       "openrouter/google/gemini-4-neon": {
+        "reserveTokens": 200000
+      },
+      "openrouter/openai/gpt-6.2-astra": {
+        "reserveTokens": 200000
+      },
+      "openrouter/openai/gpt-6.2-sol": {
         "reserveTokens": 200000
       }
     }
