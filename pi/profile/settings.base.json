@@ -49,11 +49,19 @@
     "defaultPersona": "general"
   },
   "nunc": {
-    "memoryTools": true
+    "memoryTools": true,
+    "model": "openai/gpt-6.1-terra:medium",
+    "models": [
+      "openai/gpt-6.1-terra:medium",
+      "openrouter/openai/gpt-6.1-terra:medium",
+      "google-vertex/gemini-4-hydrogen:low",
+      "openai/gpt-6.2-sol:low",
+      "session:low"
+    ]
   },
   "packages": [
     "npm:pi-larva@^0.8.12",
-    "npm:pi-nunc@^0.4.0"
+    "npm:pi-nunc@^0.5.0"
   ],
   "retry": {
     "baseDelayMs": 2000,
