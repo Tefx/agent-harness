@@ -35,7 +35,7 @@ def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_
     assert (output / "AGENTS.md").read_bytes() == (root / "pi/AGENTS.md").read_bytes()
     settings = _json(output / "settings.base.merged.json")
     assert {"defaultProjectTrust", "enabledModels", "theme", "terminal"}.isdisjoint(settings)
-    assert settings["nunc"]["model"] == "openai/gpt-6.1-terra:medium"
+    assert settings["nunc"]["model"] == "openrouter/openai/gpt-6.1-terra:medium"
     assert settings["packages"] == [
         "npm:pi-larva@^0.8.12", "npm:pi-nunc@^0.5.0",
     ]

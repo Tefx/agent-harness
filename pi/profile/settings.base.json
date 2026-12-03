@@ -50,10 +50,10 @@
   },
   "nunc": {
     "memoryTools": true,
-    "model": "openai/gpt-6.1-terra:medium",
+    "model": "openrouter/openai/gpt-6.1-terra:medium",
     "models": [
-      "openai/gpt-6.1-terra:medium",
       "openrouter/openai/gpt-6.1-terra:medium",
+      "openai/gpt-6.1-terra:medium",
       "google-vertex/gemini-4-hydrogen:low",
       "openai/gpt-6.2-sol:low",
       "session:low"
