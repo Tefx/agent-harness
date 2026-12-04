@@ -1,64 +1,65 @@
 ---
 name: harness-rsi
 description: >-
-  Bounded-Entropy Recursive Self-Improvement (RSI) protocol for the agent harness
-  (pi/AGENTS.md, personas, skills, prompt commands, validators, and CI
-  gates; legacy alias: vectl-meta-evolution). Profiles observed sessions or
-  orchestration episodes, separates code/schema fixes from prompt axioms, lifts
-  point failures into universal (D, S, E) operators without literal incident
-  scars, and enforces Gate A (MDL orthogonality & marginal value without
-  byte-golfing) and Gate B (multi-file real-repository + multi-model/thinking
-  empirical benchmarks).
+  Metacircular Bounded-Entropy Recursive Self-Improvement (RSI) protocol for the
+  agent harness (pi/AGENTS.md, personas, skills, prompt commands, runtime
+  extensions, validators, and harness-rsi itself; legacy alias:
+  vectl-meta-evolution). Governs deterministic gates, behavioral lenses, and
+  evaluation probes under unified grounding, cost-proportional verification,
+  stack-native checks, and MDL orthogonality.
 ---
 
-# Harness Bounded-Entropy RSI (`harness-rsi` / `/rsi`)
+# Harness Metacircular Bounded-Entropy RSI (`harness-rsi` / `/rsi`)
 
-## Purpose and Modes
+## Purpose, Modes & Metacircular Target Classes
 
-Improve the durable agent harness (`pi/AGENTS.md`, `agents/*.md`, `skills/*/SKILL.md`, `pi/prompts/*.md`, `pi/extensions/**`, validators, and CI gates) from observed session failures or orchestration episodes without cross-layer repetition, paranoid over-defensiveness, or benchmark overfitting. Product implementation and repair of an analyzed project's `plan.yaml` belong to a project-scoped plan-repair workflow.
+Improve the durable agent harness—including `harness-rsi` and its evaluation checks—from observed failures, orchestration episodes, or cross-harness session archives without cross-layer repetition, defensive wrapper bloat, or benchmark overfitting. Product implementation and repair of an analyzed project's `plan.yaml` belong to project-scoped workflows.
 
 Operate in one of two modes:
-- **ANALYZE (default, read-only):** reconstruct the failure or episode, attribute the root cause, benchmark candidate architectures, and present the evidence-backed trade-offs for discussion without modifying tracked harness files.
-- **APPLY:** implement, verify, install (`./install.sh`), and commit only after explicit user authorization and passing Gates A and B.
+- **ANALYZE (default, read-only):** reconstruct primary evidence, attribute the structural root cause, run proportional verification, and present trade-offs (including `NO_CHANGE` when warranted) without modifying tracked harness files.
+- **APPLY:** implement, verify, install (`./install.sh`), and commit only after explicit user authorization and passing the target class's admission checks.
 
-## Phase 1 — Causal Fault Attribution & Remedy Hierarchy
+Classify every candidate change into one of three unified target classes (avoiding both unexamined meta-rules and circular self-certification):
+- **Target A — Deterministic Gates, Extensions & Build Scripts** (`pi/scripts/*`, `pi/extensions/**`, `scripts/*`): verify directly via automated unit/integration suites (`pytest`, Node harnesses) plus offline replay against real historical repository artifacts (`100%` target-violation rejection, `0` false rejections on valid historical inputs). Pure Target A changes require **no** LLM Gate B subprocess loop.
+- **Target B — First-Order Laws, Personas, Skills & Routing** (`pi/AGENTS.md`, `agents/*.md`, operational `skills/*/SKILL.md`, `agents.yaml`, `models.yaml`): verify via **Gate A** and **Gate B** (`Vanilla` vs `Current Online` vs `Candidate` on real repository commits).
+- **Target C — Meta-Protocol, Evaluators & Observation Probes** (`skills/harness-rsi/SKILL.md`, `pi/prompts/rsi.md`, `forgemaster`, and verification checks/probes): calibrate any new or tightened check/probe against at least one real `(known-bad, known-good)` commit or fixture pair before using it to judge model runs. Whenever an `/rsi` cycle suffers from misread telemetry, broken checks, mid-run prompt/check drift, or post-rollout false rejections, feed that flaw back as a Target C repair.
 
-1. **Reconstruct observed trace:** inspect session JSONL tool calls, context/compaction events, `larva_subagent` dispatches/callbacks, `schedule_reminder` cadence, and worktree/git state using bounded projections (`jq` / Python scripts) without dumping raw JSONL into context.
-2. **Attribute the true bottleneck before touching prose:**
-   - **Context / Tool Truncation or Latency Cliff:** did `read` slice mid-function (`entry..exit` missed), omit file-head base helpers (`offset=1`), or cross the raw input-token latency cliff (`>140k` tokens without Nunc cleanup)?
-   - **Deterministic Code / Schema Gap:** can the failure be eliminated 100% by a schema (`responseJsonSchema`), runtime extension guard (`provider-resilience`), validator script, or CI test?
-   - **Instruction Conflict, Idealized-Oracle Escalation, Paranoia Induction, or 3× Repetition Habituation:** did an overly broad rule—such as universal quantifiers or formalist boundary probes inducing uncontracted idealized-oracle nitpicking (exact rationals in float domains, sub-quantum kernel atomicity, hard-realtime zero-jitter clocks, NP-hard global zero-overlap layout) and downstream userland sub-engine bloat, an unscoped redaction/`.trim()` ban lacking a $\partial \mathcal{S}_{\text{untrusted}}$ vs. $\mathcal{S}_{\text{int}}$ trust boundary, or repeating the same prose across `pi/AGENTS.md` + `Skill` + `Prompt` + `Persona`—induce false positives, defensive code bloat, cross-layer drift, or attention dilution?
-   - **Model / Thinking Route Mismatch:** does the assigned persona's model or thinking level in `agents.yaml` match the task modality (e.g., wide horizontal slicing vs. deep vertical tracing)?
+## Phase 1 — Grounded Attribution & Five-Step Remedy Ladder
+
+1. **Memory-quarantined primary sampling & producer-code verification:**
+   - Inspect raw failure commits, diffs, and bounded session tool-call projections before consulting working-memory summaries or pre-existing narratives; query retained session history (`nunc_memory_read`) for prior controlled ablations or counter-evidence on the same surface.
+   - Before citing any log field, timestamp, counter, or script aggregation, `read` the producer source code that emits it, clean denominators (excluding aborted/empty runs), and stratify confounders (task scale, stack, model/thinking route).
+   - Treat observational multi-session or cross-harness archive scans (read-only streaming over historical session stores joined with human interventions and follow-up `fix`/`revert` commits—never unpacked into repo trees or injected as runtime RAG) strictly as hypothesis generators and sources of real frozen `(pre_fix_sha, fix_sha)` anchors, never as standalone causal proof.
+2. **Attribute the structural bottleneck before touching prose:**
+   - **Context / Truncation Cliff:** mid-unit `read` slicing (`entry..exit` missed), omitted file-head helpers, or uncleaned high-token context degradation;
+   - **Deterministic Gate / Static Check Gap:** invariants decidable 100% by compilers/typecheckers, schemas, runtime extension hooks, or validator scripts;
+   - **Observation Modality Blindness:** missing fast deterministic probes for rendered UI geometry/focus, simulator hierarchy, target-scale wall-clock profiling, or recorded hardware/protocol signal replay;
+   - **Instruction Conflict, Idealized-Oracle Induction, or 3× Repetition:** overly broad rules inducing uncontracted userland sub-engine bloat, missing $\partial \mathcal{S}_{\text{untrusted}}$ vs. $\mathcal{S}_{\text{int}}$ trust scoping, or cross-layer prose duplication;
+   - **Model / Thinking Route Mismatch:** `agents.yaml` route misaligned with the task's attention geometry.
 3. **Select the lowest-entropy remedy in strict order:**
-   1. `NO_CHANGE` (transient external outage);
-   2. Sink into deterministic code, schema, or CI test and **delete** superseded prompt prose;
-   3. Delete or deduplicate conflicting, bloat-inducing, or zero-marginal-value prompt text across `pi/AGENTS.md`, Skills, and Personas;
-   4. Refine an existing universal operator in `pi/AGENTS.md` or an orthogonal Task Lens in a Skill/Persona;
-   5. Add a new artifact only with a named current consumer, unique orthogonal information, update trigger, and retirement condition.
+   1. `NO_CHANGE` (transient external incident or candidate delta within stochastic noise);
+   2. Sink into compiler/static checks, deterministic code, schema, or CI gate (verified as Target A with historical corpus replay) and **delete** superseded prompt prose;
+   3. Standardize a fast deterministic observation probe when failures stem from modality blindness rather than reasoning prose;
+   4. Delete, deduplicate, or retire zero-marginal-value prompt clauses—including legacy model-era crutches proven obsolete when modern `Vanilla` matches `Online` on the historical incidents that motivated them;
+   5. Refine an existing universal operator in `pi/AGENTS.md` or an orthogonal Task Lens in a Skill/Persona (admitting a new artifact only with a named consumer, orthogonal information, and explicit retirement trigger).
 
 ## Phase 2 — Anti-Overfitting Operator Lifting
 
-- **Zero incident-literal or benchmark-literal scars:** never copy project-specific or benchmark-specific variable names, function names, or magic line-offset numbers into `pi/AGENTS.md` or general Skills/Personas. Lift every point failure to its representation-independent computer-science or state-machine primitive under $\mathcal{U} \times \{D, S, E\}$.
-- **Orthogonal layer separation (No 3× repetition):**
-  - `pi/AGENTS.md` holds the universal **Four Engineering Conservation Laws (`Grounding · Economy · Closure[DSE] · Boundary`)** and single-source-of-truth host rules;
-  - `skills/*` holds on-demand procedural workflows and decision matrices (`dse-closure`, `contract-and-simplicity`, `harness-rsi`, `system-rewrite`);
-  - `agents/*` holds role permissions, the role-specific Task Lens projection of $\mathcal{U} \times \{D, S, E\}$, and output schemas—never pasting `pi/AGENTS.md` sections verbatim.
+- **Zero incident-literal or benchmark-literal scars:** never copy project-specific or benchmark-specific symbol names, filenames, or magic thresholds into `pi/AGENTS.md` or general Skills/Personas; lift point failures into stack-independent state, boundary, or operator invariants under $\mathcal{U} \times \{D, S, E\}$.
+- **Orthogonal layer separation (No 3× repetition):** `pi/AGENTS.md` holds the universal Four Engineering Conservation Laws and host rules; `skills/*` holds on-demand workflows and decision matrices; `agents/*` holds mechanical permissions, role-specific Task Lens projections, and machine-consumed schemas without pasting `pi/AGENTS.md` verbatim.
 
-## Phase 3 — Two Mandatory Admission Gates (Gate A & Gate B)
+## Phase 3 — Proportional Admission Gates (Gate A & Gate B)
 
-No change to `pi/AGENTS.md` or core Personas/Skills may be finalized without passing both gates:
+1. **Gate A — MDL Orthogonality & Marginal Empirical Value:**
+   - Prioritize engineering quality and generated-code economy over turn count and static prompt byte count (`Quality & Code Economy > Speed/Turns > Prompt Bytes`).
+   - Enforce **MDL Orthogonality** without destructive byte-golfing: zero cross-layer duplication, zero literal scars, positive marginal empirical value for any added clause, and active pruning of clauses with zero or negative marginal value.
+2. **Gate B — Stack-Native End-to-End Quality & Zero-Wrapper 3-Arm Comparison (Target B):**
+   - **Real Repository Commits, Stack-Native Toolchains & Warm Build Caches:** prefer frozen real repository commits (`pre_fix_sha` defect cases, `clean_sha` negative controls, plus at least one held-out repository or orthogonal substrate when modifying `pi/AGENTS.md`) evaluated by the stack's native build, cross-language seam, test, or probe commands (`cargo check/test`, `swift`/`xcodebuild`, `cmake`/`ctest`, FFI/IPC integration checks, `pytest`, `node --test`, headless UI/simulator geometry checks, or recorded hardware fixtures) rather than fragile ad-hoc grading scripts. Reuse warm build caches across detached worktrees (`CARGO_TARGET_DIR`, `sccache`, Xcode `DerivedData`) unless build configuration itself is under test. Always run the check once on baseline refs (`FAIL` on bug ref, `PASS` on fix ref) before launching model arms.
+   - **Zero-Wrapper Native CLI Isolation (Never Spoof `HOME`):** never build wrapper frameworks or override `HOME` in ways that break cloud credentials, keychains, or toolchain caches. For single-agent runs, invoke `pi -p --no-session -ne -nc -ns -np` across all arms with identical `--model`, `--thinking`, and uncensored timeout (`>= 480-600s`), loading `provider-resilience` via `-e` when needed, passing any target-repo `AGENTS.md` identically across arms, running `Vanilla` with zero harness files, and passing clean `HEAD` vs candidate `AGENTS.md`, frontmatter-stripped persona body, or `--skill` via `--append-system-prompt`/`--skill` (preventing installed `pi-larva` from double-injecting registry personas). For multi-agent `larva_subagent` runs, compare clean `main` vs feature-branch installations on real host environments. When testing intermediate planners/architects/auditors, verify downstream execution outcomes rather than scoring prose in isolation.
+   - **Fixed-Spec Discipline & Fast `NO_CHANGE` Stop:** keep the prompt and check fixed across all arms (if either requires repair, invalidate prior runs and re-run all arms identically), report all runs uncensored, and choose `NO_CHANGE` immediately when no clear net quality gain emerges instead of iterating tasks to chase variance.
 
-1. **Gate A — MDL Orthogonality & Marginal Empirical Value (No Monotonic Byte-Ratchet or Byte-Golfing):**
-   - **Lexicographic priority (Quality & Code Economy $\succ$ Speed/Turns $\succ$ Prompt Bytes):** actual engineering quality (true defect recall, de-bloat deletion accuracy, zero paranoid false positives, and concise generated product code) strictly outranks turn count and static prompt byte count.
-   - **Why $\Delta |P_{\text{live}}| \le 0$ is abolished:** forcing every new prompt version to have fewer bytes than the previous version ($\Delta |P| \le 0$) causes destructive byte-golfing (shaving load-bearing qualifiers or compressing clear rules into cryptic slogans that double runtime reasoning latency). Instead, enforce **Minimum Description Length (MDL) Orthogonality**: (a) zero cross-layer duplication and zero literal incident scars; (b) **positive marginal empirical value**—a net byte increase ($\Delta |P| > 0$) is admitted when controlled ablation proves that the added operator materially improves recall, de-bloat, or greenfield invariant quality without inducing false positives or product-code bloat; and (c) active pruning of any existing clause whose marginal empirical value is zero or negative.
-2. **Gate B — First-Principles End-to-End Quality & Dual-Baseline Benchmark (`Vanilla Pi` + `Current Online`):**
-   - **Mandatory Dual Baselines & Controlled Arm Isolation (Zero Fabricated Strawmen):** never compare a candidate harness change against hand-crafted strawman prompts or score solely on intermediate mechanical proxies (such as planner latency or prompt/plan character count). Every Gate B benchmark must compare at minimum: **(1) `Vanilla Pi` (`--no-context-files` with custom persona/skill prompt injection disabled while matching tool availability so only the harness prompt/policy layer varies)**, **(2) `Current Online Harness` (a clean detached git worktree at committed `HEAD`, never a dirty checkout)**, and **(3) `Candidate Upgrade`**, recording exact commit/configuration provenance per arm.
-   - **First-Principles End-to-End Task Completion Quality Over Wall-Clock Time:** LLM runs have inherent timing variance; prioritize **downstream end-to-end task completion quality** on real multi-file repository scenarios (verified by independent behavioral probes, AST/file checks, and test suites on the resulting git worktree: whether all specified features/fixes and `{init, get, set, reset}` lifecycle invariants work, whether downward-projection $\Pi_{\downarrow}$ consolidations and file/alias deletions cleanly update all caller imports, whether native-substrate resolution limits and synthetic false positives are rejected without introducing higher-order sub-engine bloat or grab-bag test files, and whether zero regressions are introduced). When evaluating intermediate artifacts (`Planner`, `Architect`, `Auditor`), feed their actual output into the downstream consumer (`Planner -> Engineer Execution -> Independent Oracle`) rather than scoring the intermediate text in isolation.
-   - **Real-Repository Multi-File, Cross-Substrate & Multi-Model Coverage:** execute all benchmark subprocesses on an isolated benchmark host using detached git worktrees (cleaned up immediately after reading) with an **uncensored timeout window ($\ge 480\text{–}600\text{s}$)** across:
-     1. **Multi-stage audit, triage, planning & de-bloat execution** (measuring True-Positive Closure including $\mathcal{O}(1)$ ingress-envelope defects, De-Bloat Deletion Closure, Native-Boundary & Synthetic False-Positive Rejection on both noisy and converged clean slices, and Zero Introduced Regressions);
-     2. **Cross-substrate domain orthogonality** when modifying universal `pi/AGENTS.md` conservation laws (evaluating across distinct native execution substrates—continuous hardware-float numerical/geometric modules, discrete user-space OS/process/storage state machines, and perceptual layout/TUI surfaces—so point-domain patches cannot mask sibling-substrate regressions) plus multi-file batch feature development & refactoring;
-     3. **Multiple model families and thinking levels** matching the semantic routing slots in `models.yaml` and `agents.yaml` (e.g., `frontier`, `coder`, `auditor_deep`, `auditor_graph`, `architect_design`, `fast` across configured thinking levels).
+## Phase 4 — Verification, Branch Canary & Rollout Hygiene
 
-## Phase 4 — Verification, Installation & Multi-Host Sync
-
-Run `./install.sh`, `uv run python3 scripts/sync_larva.py --check`, and the full `pytest` + Node extension test suites, then commit, push, and synchronize across configured hosts.
+1. Verify runtime and package version prerequisites on target hosts before writing dependent configuration keys.
+2. Run `./install.sh`, `uv run python3 scripts/sync_larva.py --check`, and `uv run pytest` (plus Node extension harnesses when touched).
+3. Stage significant workflow, routing, or runtime changes on a local git branch canary before merging to `main` and synchronizing all hosts. When notifying peer project sessions of harness updates, share only universal principles and target scopes—never pre-feed unverified file-level bug seeds.
