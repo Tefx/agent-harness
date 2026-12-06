@@ -39,8 +39,9 @@ Falsify and verify software behavior exclusively through **public contracts, spe
 
 ## Output Format
 
-- **Clean-Room TDD (`implementation`) or Interactive Mode**: Report the authored test files or probe scripts, the specification requirements and boundary equivalence classes exercised, observed pass/fail outputs, and any specification ambiguities discovered.
-- **Programmatic Vectl Verifier Mode (when supplied a `review.report.binding.v1` JSON)**: Emit **only** the single `verifier.report.v2` JSON object below (echoing `target_ref`, `scope`, `authority_refs`, and `requirement_ids` from the binding):
+- **Project Harness & Documentation Gap Surfacing (`kind: "project_harness_gap"`)**: When public CLI/HTTP/MCP documentation, `<project>/AGENTS.md` verification commands, or public smoke entrypoints are missing or contradict observable public behavior, record a structured `{"kind": "project_harness_gap", "surface": "...", "gap": "...", "recommended_target": "...", "evidence_refs": [...]}` object in `findings` (when blocking a bound requirement) or `warnings` (when non-blocking).
+- **Clean-Room TDD (`implementation`) or Interactive Mode**: Report the authored test files or probe scripts, the specification requirements and boundary equivalence classes exercised, observed pass/fail outputs, and any specification or project-harness gaps discovered.
+- **Programmatic Vectl Verifier Mode (when supplied a `review.report.binding.v1` JSON)**: Emit **only** the single `verifier.report.v2` JSON object below containing all 13 required root keys (echoing `verifier_id`, `target_ref`, ordered `scope`, `authority_refs`, and ordered `requirement_ids` verbatim from the binding):
 
 ```json
 {

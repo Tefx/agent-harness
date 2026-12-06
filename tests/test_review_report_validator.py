@@ -660,3 +660,39 @@ def test_cli_rejects_explicit_null_or_non_object_binding(
         "evidence_disposition": None,
         "errors": ["binding must be a JSON object"],
     }
+
+
+def test_project_harness_gap_objects_validate_cleanly_in_findings_and_warnings() -> None:
+    module = _load_module()
+
+    v_bind = verifier_binding()
+    v_rep = verifier_report()
+    v_rep["execution_status"] = "COMPLETED"
+    v_rep["verification_outcome"] = "DISPROVEN"
+    v_rep["requirement_results"][0]["outcome"] = "DISPROVEN"
+    v_rep["findings"] = [
+        {
+            "kind": "project_harness_gap",
+            "requirement_id": "REQ-1",
+            "surface": "web editor UI",
+            "gap": "Repository UI tests run only in synthetic vm.runInContext stubs without a real browser DOM smoke check.",
+            "recommended_target": "tests/ and AGENTS.md#verification",
+            "evidence_refs": ["receipt:req-1"],
+        }
+    ]
+    assert module.validate_report(v_rep, "verifier", v_bind) == ("verifier", [])
+    assert module.evidence_disposition(v_rep, "verifier") == "CONTRADICTION"
+
+    g_bind = gate_binding()
+    g_rep = gate_report()
+    g_rep["warnings"] = [
+        {
+            "kind": "project_harness_gap",
+            "surface": "pytest inner loop",
+            "gap": "AGENTS.md omits parallel pytest -n guidance for slow suites.",
+            "recommended_target": "AGENTS.md",
+            "evidence_refs": ["receipt:req-1"],
+        }
+    ]
+    assert module.validate_report(g_rep, "gate", g_bind) == ("gate", [])
+
