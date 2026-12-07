@@ -53,13 +53,15 @@ In multi-file audits, two independent reviewers apply these lenses across comple
 
 Laws and lenses govern local reasoning; **Vectl** governs structural coordination when work spans multiple subsystems.
 
-### Proportional Scaling
+### Proportional Scaling & Two-Regime Decomposition
 
 Process overhead scales strictly with topological complexity:
 
-- **Mechanical changes** (version syncs, packaging, documentation updates) execute directly with zero plan mutations.
-- **Single-cluster point fixes** (up to three production files under one mechanism and owner) route directly to one domain engineer subagent with parent diff and test inspection—no plan ceremony.
-- **Multi-cluster engineering** (parallel tracks, cross-module refactors, or audit remediation ledgers) compiles into an explicit Vectl Directed Acyclic Graph.
+- **Tier 0 — Mechanical changes** (version syncs, packaging, documentation updates) execute directly with zero plan mutations.
+- **Tier 1 — Single-cluster point fixes** (up to three production files under one mechanism and owner, zero cross-track dependencies) route directly to one domain engineer subagent in an isolated worktree with parent diff and test inspection—no plan ceremony or separate phase gate.
+- **Tier 2 — Multi-cluster engineering** (cohesive milestone features needing an independent gate, cross-stack surfaces, or multi-cluster audit ledgers) compiles into an explicit Vectl Directed Acyclic Graph under two-regime working-set decomposition:
+  - *Single-window cohesive regime ($\le 5\text{–}6$ files, $\le 120\text{ KB}$)*: kept together in one `implementation` step so shared mechanism, callers, and closed-loop tests share zero-loss context.
+  - *Over-bound regime ($> 6$ files, $> 150\text{ KB}$, or cross-stack)*: when a shared cross-module mechanism or wire projection is new or modified, **`Wave 1`** delivers the compiled shared mechanism plus one unstubbed `Consumer(Producer(x))` tracer test first; **`Wave 2`** fans out parallel policy, adapter, and UI steps (keeping single-compilation-unit native client targets cohesive in one step and pulling reverse-dependency caller test suites into `scope.allowed_paths` upfront).
 
 ![Vectl Deterministic DAG](assets/deterministic-dag.png)
 
@@ -67,7 +69,7 @@ Process overhead scales strictly with topological complexity:
 
 1. **Topology Drives Next**: The ready frontier is computed deterministically from explicit `depends_on` edges (`vectl_status` / `vectl_checkpoint`). Downstream steps (`S5 · Waiting`) stay blocked in the graph until every prerequisite (`S3`, `S4`) records completion.
 2. **Atomic Claims & Isolated Worktrees**: Ready steps on a conflict-free frontier are claimed atomically (`vectl_claim_many`). The orchestrator binds each claimed implementation step to a dedicated Git worktree (`.vectl/worktrees/<step-id>`) and a fresh subagent session over disjoint file scopes, preventing overlapping writes by construction.
-3. **Evidence & Disk Authority**: Plan state, claims, and verification receipts (`git:<oid>` and test evidence) persist on disk in `plan.yaml`. Interrupted sessions resume from the exact frontier without reconstructing state from chat history, and phase barriers (`Phase Gate`) require an independent `gate-reviewer` pass before advancing.
+3. **Evidence, Disk Authority & Gap Feedback**: Plan state, claims, and verification receipts (`git:<oid>` and test evidence) persist on disk in `plan.yaml`. Interrupted sessions resume from the exact frontier without reconstructing state from chat history, phase barriers (`Phase Gate`) require an independent `gate-reviewer` pass before advancing, and target-repository verification blind spots (`project_harness_gap`) are routed into controlled `consolidate` or maintenance updates rather than papered over with synthetic mocks.
 
 ---
 
@@ -95,7 +97,7 @@ Context windows degrade long before they hit their nominal token ceiling. The ha
 
 - **Structured Working Memory (`Nunc`)**: Both parent sessions and subagents load `pi-nunc` (`pi/larva/subagent-runtime.json`). Long-lived constraints and progress live in explicit, revision-checked memory slots while stale tool outputs are compacted deterministically.
 - **Clean-Context Subagents**: Heavy exploration, implementation tracks, and adversarial audits run in isolated `larva_subagent` child sessions. Only distilled findings or committed diffs return to the coordinating parent, supervised via push callbacks and horizon-sized dead-man timers (`reminder.ts`) rather than busy-polling. Pending reminders and monotonic `reminder-N` IDs survive `/reload` across extension runtime replacements while cancelling cleanly on exit, `/new`, `/resume`, and `/fork`.
-- **Empirical Self-Improvement (`harness-rsi`)**: Changes to the harness itself—prompts, skills, roles, or guardrails—are gated on minimum-description-length orthogonality and 3-way blind benchmarks on real multi-file repositories against both vanilla Pi and the current baseline.
+- **Empirical Self-Improvement (`harness-rsi`)**: Every prompt clause, skill, role, and validator script is treated as a falsifiable hypothesis across both runtime mechanisms ($H_{\text{mech}}$: `pi-larva`, `pi-nunc`, `vectl`, extensions) and semantic guidance ($H_{\text{sem}}$). The protocol calibrates ground-truth benchmarks first (rejecting Goodhart step/line/regex proxies), compares single-cluster `Online` vs `Candidate` arms on the complete installed harness stack (`--session-dir` + `--larva-persona`), locks blind semantic grades before unblinding, replicates decisive splits (`1 -> 3`), and defaults to `NO_CHANGE` when differences fall within sampling variance.
 
 ---
 
@@ -105,6 +107,8 @@ Context windows degrade long before they hit their nominal token ceiling. The ha
 
 Roles and model slots sit at the outer layer as **adaptable carriers** for the mechanisms above:
 
-- **21 Minimal-Complete Roles by Stance**: Rather than mirroring corporate job titles, roles partition work by cognitive stance, spawn authority, and write permissions—separating **Framing & Design** (`software-architect`, `uiux-designer`, `archimedes`), **Graph Control & Meta** (`vectl-planner`, `vectl-orchestrator`, `forgemaster`, `general`), **Implementation & Escalation** (`executor`, domain engineers, `senior-engineer`, `principal-engineer`), and **Independent Critique** (`pathway-auditor`, `structural-auditor`, `uiux-auditor`, `doc-reviewer`, `integration-verifier`, `blind-tester`, `gate-reviewer`).
-- **6 Semantic Capability Slots**: The public `agents.yaml` binds its roles to capability slots in `models.yaml`; an assignment can also specify a direct provider/model ID (`frontier`, `coder`, `auditor_deep`, `auditor_graph`, `architect_design`, `fast`), while `pi/larva/model-map*.json` handles provider transport remapping. Replacing an entire model generation takes six lines in one file.
+- **Minimal-Complete 21-Role Basis Across 4 Layers & 5 Clusters**: A new persona is admitted only when it requires a distinct four-tuple $p = (\Gamma, \theta, P_{\text{posture}}, S_{\text{contract}})$—mechanical permission/information boundary $\Gamma$ (plan-topology $\Gamma_1$, plan-state $\Gamma_2$, repo-writable $\Gamma_3$, read-only $\Gamma_4$, or black-box `src/`-isolated $\Gamma_5$), model/thinking route $\theta$, mutually exclusive behavioral stance $P_{\text{posture}}$, or machine-validated output schema $S_{\text{contract}}$. Domain knowledge that shares the same four-tuple lives in on-demand `skills/*/SKILL.md` instead. In the organization chart below (`orchestrator` = `vectl-orchestrator`, `planner` = `vectl-planner`), collaboration flows from human direction through framing/governance (`general`, `forgemaster`, `software-architect`, `archimedes`, `uiux-designer`) and deterministic graph control (`vectl-orchestrator`, `vectl-planner`) into isolated implementation (`executor`, four domain engineers, and technical escalation tiers `senior-engineer` / `principal-engineer`) and independent verification (`pathway-auditor`, `structural-auditor`, `doc-reviewer`, `uiux-auditor`, `integration-verifier`, `blind-tester`, consolidated by `gate-reviewer`).
+- **6 Semantic Capability Slots**: The public `agents.yaml` binds roles to capability slots in `models.yaml` (`frontier`, `coder`, `auditor_deep`, `auditor_graph`, `architect_design`, `fast`)—shown on each chart card as its default resolved model and thinking level—while `pi/larva/model-map*.json` handles provider transport remapping. Replacing an entire model generation takes six lines in one file.
 - **State-Preserving Build & Reconciliation**: `scripts/build.py` and `./install.sh` compile declarative configs into `.build/` and deploy them via same-directory atomic replacement, preserving host-local state, keeping unchanged admission script inodes stable, and tracking managed links in `.harness-managed.json` so third-party user skills and MCP servers remain untouched.
+
+![Multi-Agent Organization Chart](assets/agent-org-chart.png)

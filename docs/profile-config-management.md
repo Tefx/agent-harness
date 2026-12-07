@@ -47,6 +47,22 @@ python3 scripts/sync_larva.py --check-policies DIR
 
 `thinking-policy.json` and `tool-policy.json` are generated artifacts rather than hand-edited tracked sources. Edit `agents/*.md` frontmatter and `agents.yaml`, then regenerate or check with `sync_larva.py`.
 
+## Authoring Commands, Skills, and Personas
+
+Global reusable artifacts live in this repository; project-specific artifacts live under `<project>/.agents/` in the target repository:
+
+1. **Slash commands (`pi/prompts/<name>.md`)**
+   - Require YAML frontmatter with a non-empty `description` string (and optional `argument-hint`).
+   - Support `${@:-default}` argument expansion and may reference installed public skills under `~/.pi/agent/skills/<skill-name>/SKILL.md` (verified by `tests/test_repository_config.py`).
+   - Audit, sweep, and RSI commands should default to read-only inspection unless `fix` or `APPLY` is explicitly passed.
+2. **Skills (`skills/<name>/SKILL.md`)**
+   - Require YAML frontmatter with non-empty `name` and `description` strings.
+   - Loaded on demand via `read` when a task matches the skill description or carries `[REQUIRES_SKILL: <name>]` (enforced before file writes by `pi/extensions/required-skill-router`).
+3. **Personas (`agents/<id>.md` or `agents/<id>.<variant>.md` + `agents.yaml`)**
+   - Admitted only when requiring a distinct mechanical tool/information boundary, model/thinking route, mutually exclusive cognitive stance, or machine-validated output schema; prefer widening an existing persona or adding a skill when only domain or framework knowledge differs.
+   - Frontmatter declares `description`, `scope`, `can_spawn` (`true` for coordinators/builders, `false` for `vectl-planner`, `executor`, and all 7 verification/gate personas), optional model-agnostic `variant`, and `tools.deny` (read-only reviewers must deny filesystem write tools; non-orchestrator personas deny Vectl plan-state/mutation tools as appropriate).
+   - Fenced `json`/`yaml` blocks in active persona files are reserved strictly for machine-validated contracts (`vectl-planner`, `verifier.report.v2`, `gate.report.v2`) and checked against `review_report_validator.py` by `tests/test_repository_config.py`.
+
 ## Pi Profile & Extensions
 
 - `pi/profile/settings.base.json` stores portable Pi defaults (`larva.defaultPersona: "general"`, `nunc` memory-tool and maintenance model defaults, `packages: ["npm:pi-larva@^0.8.12", "npm:pi-nunc@^0.5.1"]`, compaction overrides, retry settings) and excludes machine-local fields (per-device identifiers, `lastChangelogVersion`, `defaultProvider`, `defaultModel`).

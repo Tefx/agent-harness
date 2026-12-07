@@ -2,7 +2,7 @@
 
 > Models generate possibilities; the harness supplies engineering discipline.
 
-**Agent Harness** is a declarative engineering layer around **Pi Coding Agent**, **Vectl**, **Nunc**, and **Larva**. Instead of stuffing permissions, workflows, memory, and model names into ever-longer prompts, it puts hard invariants in runtime code, scales complex work through a deterministic dependency graph, and keeps instructions focused on engineering judgment.
+**Agent Harness** is a declarative engineering layer around **Pi Coding Agent**, **Vectl**, **Nunc**, and **Larva**. Instead of stuffing permissions, workflows, memory, and vendor model names into ever-longer prompts, it puts decidable invariants in runtime code, scales multi-module work through a deterministic dependency graph, and keeps instructions focused on first-principles engineering judgment.
 
 ![Agent Harness Overview](docs/assets/overview.png)
 
@@ -10,37 +10,56 @@
 
 ### 1. Laws and Lenses Over Checklists
 
-Most agent failures on real codebases come from four habits: agreeing with flawed premises, piling patches onto duplicate state, editing a narrow search hit without checking callers or peers, and blurring external trust boundaries with internal code.
+Most agent failures on real codebases trace to four habits: agreeing with flawed premises, piling patches onto duplicate state, editing a narrow search hit without checking callers or peers, and blurring external trust boundaries with internal cooperative code.
 
-Always-on instructions (`pi/AGENTS.md`) stay concise and encode four engineering laws rather than procedural checklists. When deeper inspection is needed, on-demand skills (`contract-and-simplicity`, `dse-closure`) project code through three analytical lenses—**Data** (ordering and interfaces), **State** (single authority and lifecycle symmetry), and **Execution** (pre-validation and atomic recovery)—across both **end-to-end paths** and **cross-file consistency**.
+Always-on instructions (`pi/AGENTS.md`) stay compact and encode four conservation laws rather than procedural checklists:
+
+1. **Falsify in the Native Substrate & Calibrate Trust Boundaries**: Separate symptoms from proven causes (`Hold / Revise / Split`) within the module's real execution substrate and operating envelope, read complete enclosing functions/classes (`entry..exit`), validate untrusted inputs strictly at external boundaries, and reject synthetic internal monkey-patching boilerplate.
+2. **Conserve State Dimensionality & Project Downward**: Eliminate both over-parameterization (duplicate helpers, flag soup, dead aliases, disproportionate custom sub-engines) and semantic conflation (collapsing independent facts that diverge off the happy path), resolving asymmetries by deleting redundant structures before adding wrappers.
+3. **Close the Full Neighborhood**: Lift every defect or edit across upstream producers, horizontal siblings, shared helpers, and downstream consumers in one pass across **Data** (operator order and 1-to-1 seam gluing), **State** (single authority and lifecycle symmetry), and **Execution** ($\mathcal{O}(1)$ precondition admission and atomic recovery).
+4. **Protect Scope & Escalate Explicitly**: Pause only at six hard escalation boundaries (outside target, irreversible data/hardware loss, external spend, product ambiguity, user prohibition, or unverified destructive state) while keeping failure paths state-preserving.
+
+When deeper inspection is needed, on-demand skills (`contract-and-simplicity`, `dse-closure`, `system-rewrite`) project code through the **Data · State · Execution** prism across both **vertical end-to-end pathways** and **horizontal cross-file consistency**.
 
 ![Laws and Lenses](docs/assets/laws-and-lenses.png)
 
-### 2. Deterministic Task DAG Over Chat Memory
+### 2. Proportional Scaling & Deterministic Task DAG (`Vectl`)
 
-Conversation history is a poor state machine for multi-module engineering. Small edits and localized point fixes execute directly without ceremony, while cross-module work runs on **Vectl** (`mcp/servers.json`) as an explicit Directed Acyclic Graph:
+Conversation history is a poor state machine for multi-module engineering, yet creating a formal plan for a two-line fix wastes context. Overhead scales strictly with topological complexity:
 
-- **Topology-driven frontier**: Ready steps are computed from explicit `depends_on` edges rather than guessed from chat transcripts.
-- **Atomic claims & isolated worktrees**: Conflict-free frontier steps are claimed atomically; the orchestrator runs each claimed step in an isolated Git worktree and clean subagent context over disjoint file scopes.
-- **Immutable state & phase gates**: Progress and verification evidence live on disk in `plan.yaml`, surviving restarts cleanly, while phase barriers audit integrated results and lock completed history.
+- **Tier 0 — Mechanical Sync & Release**: Version bumps, packaging, and config/doc syncs execute directly with zero plan mutations.
+- **Tier 1 — Single-Cluster Point Fix ($\le 3$ production files, $0$ cross-track dependencies)**: Dispatches one specialist engineer in an isolated worktree with direct diff and test verification—no plan ceremony or separate phase gate.
+- **Tier 2 — Milestone Features & Multi-Wave DAGs**: Compiles into an explicit **Vectl** Directed Acyclic Graph (`mcp/servers.json`) with two-regime working-set decomposition:
+  - *Cohesive single-stack scope ($\le 5\text{–}6$ files, $\le 120\text{ KB}$)* stays in **one** implementation step so mechanism, callers, and tests share zero-loss context.
+  - *Cross-module or larger scope* never fans out parallel workers against unwritten prose seams: **`Wave 1`** lands the compiled shared mechanism plus one unstubbed `Consumer(Producer(x))` tracer test first; **`Wave 2`** fans out disjoint policy, adapter, and UI slices (keeping single-compilation-unit native client targets cohesive and pulling reverse-dependency caller tests into `allowed_paths` upfront).
+  - *Disk authority & phase gates*: Claims, isolated `.vectl/worktrees/<step>` execution, and commit-bound receipts persist in `plan.yaml`, surviving restarts and gating phase completion on an independent `gate-reviewer`.
 
 ![Vectl Deterministic DAG](docs/assets/deterministic-dag.png)
 
-### 3. Code Guardrails Over Prompt Willpower
+### 3. Semantically Inert Code Guardrails
 
-Any rule that can be checked deterministically is enforced in runtime code rather than requested in prose:
+Decidable boundaries belong in executable code; open-world design trade-offs belong to model judgment:
 
-- **Immutable plan history & repair safety fuse** (`pi/scripts/vectl_plan_mutation_admission.py`): Rejects edits to completed or rejected plan history, blocks retired agent assignments, and bounds runaway post-gate repair loops before Vectl commits a mutation.
-- **Compiled tool locks** (`scripts/sync_larva.py` + Larva): Compiles per-role tool policies so read-only reviewers, planners, and architects cannot mutate files at runtime.
-- **Required-skill & black-box isolation gate** (`pi/extensions/required-skill-router`): Blocks file mutations on tasks tagged `[REQUIRES_SKILL: ...]` until the required `SKILL.md` is loaded via `read`, and mechanically enforces `blind-tester`'s ($\Gamma_5$) information barrier against reading internal `src/` implementation files.
-- **Provider resilience** (`pi/extensions/provider-resilience`): Handles cross-model signature compatibility, strips streamed boundary artifacts, recovers from transient empty/malformed stream stops without mutating user-selected reasoning effort, and schedules window-calibrated idle compaction on interactive sessions.
+- **Immutable plan history & collision guards** (`pi/scripts/vectl_plan_mutation_admission.py`): Rejects edits to completed or rejected plan history, blocks retired role IDs, prevents concurrent unordered steps from claiming overlapping writable production files, and bounds runaway post-gate repair loops—without imposing brittle line-count or regex style policemen.
+- **Compiled tool & spawn locks** (`scripts/sync_larva.py` + Larva): Compiles per-role frontmatter into runtime policies so read-only auditors, architects, and planners cannot mutate files, and leaf verifiers cannot recursively spawn subagents.
+- **Required-skill & black-box isolation gate** (`pi/extensions/required-skill-router`): Blocks file mutations on `[REQUIRES_SKILL: ...]` tasks until the required `SKILL.md` is read, and mechanically isolates `blind-tester` from reading internal `src/` implementation files.
+- **Schema-bound verification & gap surfacing** (`pi/scripts/review_report_validator.py`): Enforces `verifier.report.v2` and `gate.report.v2` contracts. When a target repository lacks a real browser/simulator harness, dense fixture, or same-workload baseline, verifiers refuse to substitute synthetic mocks and emit a structured `project_harness_gap` for controlled upstream remediation.
+- **Provider resilience & `/reload` continuity** (`pi/extensions/provider-resilience`, `pi/extensions/reminder.ts`): Normalizes cross-model reasoning signatures, retries transient malformed stream stops without altering user-selected reasoning effort, compacts idle interactive TUI sessions by context window, and preserves pending timers across `/reload`.
 
-### 4. Clean Context, Separated Stances, and Swappable Slots
+### 4. Clean Context, Orthogonal Organization & Empirical Evolution
 
-Long-running work degrades when builders grade their own code or when exploration noise accumulates in one window:
+Long-running work degrades when builders grade their own code or exploration noise accumulates in one window:
 
-- **Working memory & isolation**: **Nunc** maintains compact, atomically patchable session memory across compactions, while **Larva** isolates exploration, implementation, and independent critique in fresh subagent sessions.
-- **Roles as stances, models as capability slots**: The 21 roles in `agents/` separate builders from critics by cognitive stance and tool authority. Roles bind to six semantic slots in `models.yaml` rather than vendor model IDs, so switching providers is a one-file edit.
+- **Structured memory & clean subagents**: **Nunc** maintains revision-checked working-memory slots across compactions, while **Larva** isolates exploration, implementation, and adversarial verification in fresh subagent contexts.
+- **21 roles across 4 layers and 5 clusters**: Roles partition work by permission boundary, cognitive stance, model/thinking route, and output contract rather than corporate titles. In the chart below, `orchestrator` and `planner` denote `vectl-orchestrator` and `vectl-planner`, and each card shows its default resolved model and thinking level from `models.yaml` + `agents.yaml`:
+  1. *General Coordination & System Governance (2)*: `general` for daily cross-domain coordination; `forgemaster` for governing roles, skills, commands, routing, and harness evolution.
+  2. *Architecture, Science & Design (3)*: `software-architect` for cross-module static contracts, supported by `archimedes` (physical modeling, numerical optimization, AI/ML derivations) and `uiux-designer` (visual direction, layout hierarchy, interaction tokens).
+  3. *Planning & Orchestration (2)*: `vectl-orchestrator` owns plan lifecycle, isolated worktree dispatch, and Git integration; `vectl-planner` compiles settled obligations into conflict-free dependency DAGs.
+  4. *Engineering & Operations (7)*: `executor` plus four domain engineers (`software-engineer`, `frontend-engineer`, `devops-engineer`, `embedded-firmware-engineer`), backed by in-place technical escalation to `senior-engineer` and `principal-engineer`.
+  5. *Independent Verification & Stage Gates (7)*: six non-spawning specialists (`pathway-auditor`, `structural-auditor`, `doc-reviewer`, `uiux-auditor`, `integration-verifier`, `blind-tester`) consolidated by `gate-reviewer`.
+- **Metacircular empirical evolution (`harness-rsi`)**: Every prompt clause, role, and guardrail is treated as a testable hypothesis—calibrating ground-truth benchmarks first, comparing single-cluster candidates on the full installed harness stack with air-gapped blind grading, replicating decisive splits (`1 -> 3`), and defaulting to `NO_CHANGE` within noise.
+
+![Multi-Agent Organization Chart](docs/assets/agent-org-chart.png)
 
 ## Quick Start
 
@@ -51,38 +70,93 @@ uv sync --locked
 ./install.sh
 ```
 
-`./install.sh` renders configurations into `.build/`, atomically installs instructions, extensions, prompts, scripts, and MCP definitions into `~/.pi/agent/` (preserving existing per-device state and unmanaged user assets), provisions `larva` if needed, and synchronizes all 21 roles and generated policies into `~/.larva/registry` and `~/.pi/larva/`.
+`./install.sh` compiles public (and optional `private/` overlay) configurations into `.build/`, atomically installs instructions, extensions, prompts, scripts, and MCP definitions into `~/.pi/agent/` while preserving local credentials and unmanaged user assets, and synchronizes all 21 roles and generated policies into `~/.larva/registry` and `~/.pi/larva/`. Run `/reload` inside open Pi sessions to pick up changes immediately without interrupting active subagents or reminders.
 
-Run the test suite offline with:
+Run the offline verification suite with:
 
 ```bash
 uv run pytest
 ```
 
+## Methodology in Practice: Slash Workflows (`pi/prompts/`)
+
+Slash commands package multi-step protocols as reusable entrypoints. **All review, diagnosis, and meta-evolution commands default to read-only mode** and never modify tracked files unless `fix` or `APPLY` is explicitly passed:
+
+| Command | Arguments & Default Mode | When to Use in the Lifecycle |
+|---|---|---|
+| `/arch-design` | `[no-review] [topic, doc, or goal]` *(design/audit)* | Frame cross-module boundaries, separate shared mechanisms from leaf policies, and run orthogonal pre-review before planning |
+| `/plan-dispatch` | `[peer \| local \| remote \| plan-only] [notes]` | Classify scope (`Tier 0 / 1 / 2`), compile a Vectl DAG via `vectl-planner` when warranted, and hand off execution to `vectl-orchestrator` |
+| `/delta-review` | `[base..head, commit, or paths] [fix]` *(read-only default)* | Audit working-tree or branch Git diffs and their 1-hop caller/peer/consumer subgraph before committing or merging |
+| `/issue-sweep` | `[symptom or bug] [fix]` *(read-only default)* | Falsify a runtime symptom's root mechanism and sweep all same-mechanism siblings across $(D, S, E)$ in one pass |
+| `/dse` | `[target or prior conclusion] [fix]` *(read-only default)* | Recalibrate an in-session analysis or point patch using downward-projection de-bloat and 1-hop neighborhood closure |
+| `/cs-review` | `[scope] [read-only \| fix]` *(read-only default)* | Run a full subsystem or repository 2D audit (`pathway-auditor` $\times$ `structural-auditor`) into a 4-bucket triage ledger |
+| `/rsi` | `[ANALYZE \| APPLY] [episode or target]` *(`ANALYZE` default)* | Diagnose harness friction across runtime mechanisms and prompts, calibrate benchmarks, and validate minimal-entropy harness changes |
+
+Typical end-to-end flows:
+
+- **Cross-module feature or refactor**: `/arch-design <goal>` $\to$ `/plan-dispatch` (automatically routes `Tier 1` point work directly or runs `Wave 1 -> Wave 2` + `gate-reviewer` for `Tier 2`).
+- **Bug investigation or pre-PR check**: `/issue-sweep <symptom>` or `/delta-review` in read-only mode first, then append `fix` once the root cause and scope are confirmed.
+
+## Creating & Extending Commands, Skills, and Roles
+
+Choose the lightest primitive that matches the boundary you need, and place global reusable assets in this repository or project-specific assets under `<project>/.agents/`:
+
+| Primitive | Location | When to Create One |
+|---|---|---|
+| **Slash Command** | `pi/prompts/<name>.md` *(global)* or `<project>/.agents/prompts/<name>.md` | Single prompt template with minimal branching, invoked explicitly as `/<name> [args]`. |
+| **Skill** | `skills/<name>/SKILL.md` *(global)* or `<project>/.agents/skills/<name>/SKILL.md` | Reusable domain knowledge, analytical lens, or tool workflow loaded on demand by one or more roles (optionally gated via `[REQUIRES_SKILL: <name>]`). |
+| **Role (Persona)** | `agents/<id>[.<variant>].md` + `agents.yaml` | **Only** when the task requires a distinct four-tuple $(\Gamma, \theta, P_{\text{posture}}, S_{\text{contract}})$: mechanical tool/information boundary $\Gamma$, model/thinking route $\theta$, mutually exclusive stance $P_{\text{posture}}$, or machine-validated output schema $S_{\text{contract}}$. If only domain vocabulary or framework knowledge differs, add or widen a **Skill** instead. |
+
+### Adding a Slash Command
+
+Create `pi/prompts/<name>.md` with `description` (and optional `argument-hint`) frontmatter; Pi substitutes `${@:-fallback}` with user arguments:
+
+```markdown
+---
+description: Verify API wire compatibility across server routes and client SDKs
+argument-hint: "[base..head or service path] [optional: fix]"
+---
+Inspect wire-envelope parity across server producers and SDK consumers for: ${@:-the current branch diff in read-only mode}.
+
+1. Read complete route handlers and client codecs (`offset=1, limit=2000`) and verify 1-to-1 field, nullability, and error-status mapping.
+2. Stop after reporting mismatches unless `fix` is explicitly requested.
+```
+
+### Adding a Skill
+
+Create `skills/<name>/SKILL.md` with `name` and `description` frontmatter so agents see only compact metadata until the task matches:
+
+```markdown
+---
+name: protocol-migration
+description: Rolling-upgrade compatibility checklist for wire schemas and persistent state. Use when evolving RPC envelopes or storage formats across versions.
+---
+
+# Protocol Migration
+
+Verify cross-epoch compatibility ($\mathcal{A}_{\text{persisted}}^{(t-1)} \subseteq \mathcal{A}_{\text{load}}^{(t)}$) before tightening write-side admission...
+```
+
+After adding or updating commands, skills, or roles, install and verify:
+
+```bash
+./install.sh
+uv run python3 scripts/sync_larva.py --check
+uv run pytest
+```
+
 ## Capability Slots (`models.yaml`)
 
-Every role in `agents.yaml` points to one of six semantic slots in `models.yaml` (which also includes a commented single-key OpenRouter template):
+Every role in `agents.yaml` binds to one of six semantic slots in `models.yaml` (which also includes a commented single-key OpenRouter template), decoupling role contracts from vendor model IDs:
 
 | Slot | Role in the Stack | Default Target |
 |---|---|---|
-| `frontier` | Deep systems invariants, mathematical proofs, escalation | `openai/gpt-6.2-astra` |
+| `frontier` | Deep systems invariants, mathematical derivations, technical escalation | `openai/gpt-6.2-astra` |
 | `coder` (`default`) | Domain implementation, runtime verification, contract parity | `openai/gpt-6.2-sol` |
-| `auditor_deep` | Long-context end-to-end pathway, UI/UX, and phase-gate audits | `openrouter/openai/gpt-6.2-sol` |
-| `auditor_graph` | Cross-file consistency matrices, DAG planning, harness evolution | `google-vertex/gemini-4-neon` |
-| `architect_design` | System architecture and interface/UI specifications | `google-vertex/gemini-4-carbon` |
-| `fast` | Low-latency orchestration, general routing, mechanical execution | `google-vertex/gemini-4-hydrogen` |
-
-## Built-In Slash Workflows (`pi/prompts/`)
-
-| Command | Purpose |
-|---|---|
-| `/arch-design` | Frame cross-module boundaries, trade-offs, and binding contracts |
-| `/cs-review` | First-principles contract falsification and structural simplification audit |
-| `/dse` | Expand a local finding or change across its full caller/peer/consumer neighborhood |
-| `/delta-review` | Audit incremental Git changes and their 1-hop dependency surface |
-| `/issue-sweep` | Trace a bug symptom to its root mechanism and sweep sibling occurrences |
-| `/plan-dispatch` | Plan and execute multi-module work through the Vectl dependency DAG |
-| `/rsi` | Evaluate and evolve harness rules empirically against multi-file baselines |
+| `auditor_deep` | Long-context vertical pathway, UI/UX, and phase-gate audits | `openrouter/openai/gpt-6.2-sol` |
+| `auditor_graph` | Horizontal consistency matrices, DAG planning, harness governance | `google-vertex/gemini-4-neon` |
+| `architect_design` | System architecture and visual/interaction specifications | `google-vertex/gemini-4-carbon` |
+| `fast` | Low-latency orchestration, general routing, scoped execution | `google-vertex/gemini-4-hydrogen` |
 
 ## Repository Layout
 
@@ -92,21 +166,21 @@ agent-harness/
 │   ├── AGENTS.md              # Four engineering conservation laws & routing boundaries
 │   ├── extensions/            # required-skill-router, provider-resilience, reminder.ts
 │   ├── prompts/               # Slash workflows (/arch-design, /cs-review, /dse, ...)
-│   ├── scripts/               # Vectl plan admission guard & report schema validator
+│   ├── scripts/               # Vectl plan admission guard & v2 report schema validator
 │   ├── larva/                 # Subagent runtime, compaction, and model-map profiles
 │   └── profile/               # Portable Pi settings and model overrides
 ├── skills/                    # On-demand lenses (contract-and-simplicity, dse-closure, harness-rsi, system-rewrite)
-├── agents/                    # 21 role contracts separated by stance and tool authority
-├── agents.yaml                # Role-to-slot and thinking-budget assignments
+├── agents/                    # 21 role contracts partitioned by stance and tool authority
+├── agents.yaml                # Role-to-slot, variant, and thinking-budget assignments
 ├── models.yaml                # Six semantic model capability slots
 ├── mcp/servers.json           # Canonical Vectl MCP declaration
 ├── scripts/                   # Deterministic build.py and sync_larva.py compilers
-├── docs/                      # Architecture, configuration, and testing guides
+├── docs/                      # Architecture, configuration/authoring, and testing guides
 └── tests/                     # Build, install, runtime extension, and zero-leakage suites
 ```
 
 ## Documentation
 
-- [**Architecture & Design Philosophy**](docs/architecture.md) — Deep dive into the priority hierarchy, lenses, deterministic DAG orchestration, and runtime components.
-- [**Profile & Configuration Management**](docs/profile-config-management.md) — Build pipeline, state-preserving installation, policy generation, and optional local overrides.
-- [**Testing Strategy**](docs/testing-strategy.md) — Hermetic verification boundaries across build, installation, extensions, and configuration hygiene.
+- [**Architecture & Design Philosophy**](docs/architecture.md) — Priority hierarchy, conservation laws, two-regime DAG orchestration, runtime guardrails, and the 21-role organization.
+- [**Profile & Configuration Management**](docs/profile-config-management.md) — Build pipeline, overlay layering, authoring schemas for commands/skills/roles, and unmanaged local state.
+- [**Testing Strategy**](docs/testing-strategy.md) — Hermetic verification boundaries across build, installation, runtime extensions, and public hygiene.
