@@ -149,6 +149,10 @@ test("blind-tester Gamma_5 barrier mechanically blocks internal implementation s
   for (const allowed of [
     ["read", { path: "README.md" }],
     ["read", { path: "docs/DESIGN.md" }],
+    ["read", { path: "/abs/repo/docs/DESIGN.md" }],
+    ["ls", { path: "/abs/repo/docs" }],
+    ["ls", { path: "/abs/repo/schemas" }],
+    ["grep", { path: "/abs/repo/include", pattern: "API" }],
     ["read", { path: "schemas/api.json" }],
     ["read", { path: "include/public.h" }],
     ["read", { path: "skills/dse-closure/SKILL.md" }],
@@ -161,4 +165,59 @@ test("blind-tester Gamma_5 barrier mechanically blocks internal implementation s
   ]) {
     assert.equal(await call(allowed[0], allowed[1]), undefined, `expected allow for ${allowed[0]} ${JSON.stringify(allowed[1])}`);
   }
+});
+
+test("inline /skill:name expansion satisfies loaded state without self-locking on embedded example tags, ignores custom callbacks, and resets on resume/fork/tree", async () => {
+  const handlers = new Map();
+  router({ on: (name, handler) => handlers.set(name, handler), registerCommand() {} });
+  const ctx = { getSystemPrompt: () => "fixture", sessionManager: { getBranch: () => [] } };
+
+  // 1. User runs `/skill:dse-closure fix bug`: Pi expands `<skill name="dse-closure" ...>` whose body mentions example `[REQUIRES_SKILL: contract-and-simplicity]`
+  const expandedPrompt = [
+    '<skill name="dse-closure" location="/home/user/.pi/agent/skills/dse-closure/SKILL.md">',
+    "References are relative to /home/user/.pi/agent/skills/dse-closure.",
+    "",
+    "Example doc string: `[REQUIRES_SKILL: contract-and-simplicity]` should NOT trigger a lock!",
+    "</skill>",
+    "",
+    "[REQUIRES_SKILL: dse-closure] Fix src/foo.ts",
+  ].join("\n");
+
+  const startRes = await handlers.get("before_agent_start")(
+    { messageType: "user", prompt: expandedPrompt, systemPrompt: "fixture" },
+    ctx,
+  );
+  assert.match(startRes.systemPrompt, /already loaded in this session/);
+  // Edit is immediately allowed without forcing a duplicate read of dse-closure/SKILL.md, and contract-and-simplicity was NOT injected
+  assert.equal(await handlers.get("tool_call")({ toolName: "edit", input: { path: "src/foo.ts" } }, ctx), undefined);
+
+  // 2. Untrusted custom runtime callback (`messageType: "custom"`) containing `[REQUIRES_SKILL: system-rewrite]` cannot inject a skill lock
+  await handlers.get("before_agent_start")(
+    {
+      messageType: "custom",
+      message: { role: "custom", customType: "larva-subagent-result", content: "[REQUIRES_SKILL: system-rewrite]" },
+      systemPrompt: "fixture",
+    },
+    ctx,
+  );
+  assert.equal(await handlers.get("tool_call")({ toolName: "edit", input: { path: "src/foo.ts" } }, ctx), undefined);
+
+  // 3. `session_start` with `reason: "resume"` clears prior loaded skills so a fresh resumed session enforces its own tags
+  await handlers.get("session_start")({ type: "session_start", reason: "resume" }, ctx);
+  await handlers.get("before_agent_start")(
+    { messageType: "user", prompt: "[REQUIRES_SKILL: dse-closure] Edit bar.ts", systemPrompt: "fixture" },
+    ctx,
+  );
+  const blockedOnResume = await handlers.get("tool_call")({ toolName: "edit", input: { path: "src/bar.ts" } }, ctx);
+  assert.equal(blockedOnResume?.block, true);
+
+  // Discharge via read, then navigate session_tree back to an empty branch -> must re-check branch and block again
+  await handlers.get("tool_result")({ toolName: "read", input: { path: "skills/dse-closure/SKILL.md" }, isError: false });
+  assert.equal(await handlers.get("tool_call")({ toolName: "edit", input: { path: "src/bar.ts" } }, ctx), undefined);
+  await handlers.get("session_tree")({ type: "session_tree", newLeafId: "earlier", oldLeafId: "later" }, ctx);
+  await handlers.get("before_agent_start")(
+    { messageType: "user", prompt: "Continue", systemPrompt: "fixture" },
+    ctx,
+  );
+  assert.equal((await handlers.get("tool_call")({ toolName: "edit", input: { path: "src/bar.ts" } }, ctx))?.block, true);
 });

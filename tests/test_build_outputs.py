@@ -86,7 +86,21 @@ def test_overlay_build_renders_merged_profile_and_generated_policies(isolated_ha
     denied = _json(larva / "tool-policy.json")["personas"]["vectl-planner"]["deny"]
     assert {"mcp__vectl__vectl_claim", "mcp__invar__invar_doc_replace"} <= set(denied)
     assert _json(larva / "model-map.codex.json") == _json(root / "pi/larva/model-map.json")
+    openrouter_rules = _json(larva / "model-map.openrouter.json")["prefix_rules"]
+    assert {r["from_prefix"] for r in openrouter_rules} >= {"openrouter/", "google-vertex/", "openai/"}
     assert not pi_dir.exists()
+
+
+def test_larva_overlay_unions_extension_sources_and_prefix_rules(isolated_harness):
+    root, home, _, env = isolated_harness
+    overlay = home / "larva-union-overlay"
+    _put(overlay / "pi/larva/subagent-runtime.overlay.json", {
+        "extension_sources": ["pi-agent:extensions/custom-probe"],
+    })
+    output = _build(root, env, "--overlay", str(overlay))
+    sub_rt = _json(output / "larva/subagent-runtime.json")
+    base_sources = _json(root / "pi/larva/subagent-runtime.json")["extension_sources"]
+    assert sub_rt["extension_sources"] == [*base_sources, "pi-agent:extensions/custom-probe"]
 
 
 @pytest.mark.parametrize(("spec", "installed", "needs_update"), [

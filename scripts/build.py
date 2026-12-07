@@ -28,6 +28,7 @@ from scripts.sync_larva import (
 )
 
 SETTINGS_UNION = frozenset({"packages", "enabledModels", "defaultTools"})
+LARVA_UNION = frozenset({"extension_sources", "prefix_rules"})
 ADAPTER = "vectl_plan_mutation_admission.py"
 LARVA_CONFIGS = ("compaction", "subagent-runtime", "model-map", "model-map.openrouter")
 LEGACY_MANAGED = {
@@ -207,7 +208,11 @@ def render(root: Path, overlay: Path | None, home: Path, pi_dir: Path) -> Path:
     larva = {}
     for name in LARVA_CONFIGS:
         path = pi_source / "larva" / f"{name}.json"
-        larva[name] = merge_mappings(read_json(path), _read_overlay(overlay, f"pi/larva/{name}.overlay.json"))
+        larva[name] = merge_mappings(
+            read_json(path),
+            _read_overlay(overlay, f"pi/larva/{name}.overlay.json"),
+            union_keys=LARVA_UNION,
+        )
     larva["model-map.codex"] = larva["model-map"]
 
     _atomic_replace_file(output / "AGENTS.md", instructions.encode(), 0o644)

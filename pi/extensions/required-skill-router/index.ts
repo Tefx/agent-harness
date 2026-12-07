@@ -21,6 +21,7 @@ const INVAR_WRITE_TOOLS = new Set([
 ]);
 const BLIND_TESTER_SPEC_RE = /<!--\s*larva-spec:\s*blind-tester@/i;
 const BLIND_ALLOWED_DOC_EXT_RE = /\.(?:md|mdx|rst|txt|json|yaml|yml|toml|proto|graphql|sql|d\.ts|h|hpp)$/i;
+const SKILL_EXPANSION_PREFIX_RE = /^<skill\s+name="([^"]+)"\s+location="([^"]+)">\r?\n[\s\S]*?\r?\n<\/skill>(?:\r?\n\r?\n([\s\S]*))?$/;
 
 export function isBlindTesterSystemPrompt(systemPrompt: string): boolean {
   return BLIND_TESTER_SPEC_RE.test(String(systemPrompt || ""));
@@ -54,7 +55,9 @@ export function isAllowedBlindTesterPath(rawPath: string, mode: "read" | "search
   if (mode === "write") return false;
   if (
     low === "docs" || low === "doc" || low === "schemas" || low === "schema" || low === "include" ||
-    low.startsWith("docs/") || low.startsWith("doc/") || low.startsWith("schemas/") || low.startsWith("schema/") || low.startsWith("include/")
+    low.startsWith("docs/") || low.startsWith("doc/") || low.startsWith("schemas/") || low.startsWith("schema/") || low.startsWith("include/") ||
+    low.includes("/docs/") || low.includes("/doc/") || low.includes("/schemas/") || low.includes("/schema/") || low.includes("/include/") ||
+    low.endsWith("/docs") || low.endsWith("/doc") || low.endsWith("/schemas") || low.endsWith("/schema") || low.endsWith("/include")
   ) {
     return true;
   }
@@ -132,6 +135,28 @@ function expandEquivalentSkills(name: string): string[] {
     if (group.has(low)) return [...group];
   }
   return [low];
+}
+
+function markSkillAndEquivalentsLoaded(skillName: string, targetSet: Set<string>) {
+  for (const eq of expandEquivalentSkills(skillName)) {
+    targetSet.add(eq);
+  }
+}
+
+export function unwrapInlineSkillExpansion(promptText: string): {
+  expandedSkillNames: string[];
+  userText: string;
+} {
+  let remaining = String(promptText || "");
+  const expandedSkillNames: string[] = [];
+  while (true) {
+    const match = SKILL_EXPANSION_PREFIX_RE.exec(remaining);
+    if (!match) break;
+    const name = match[1]?.trim().toLowerCase();
+    if (name) expandedSkillNames.push(name);
+    remaining = match[3] ?? "";
+  }
+  return { expandedSkillNames, userText: remaining };
 }
 
 export function extractRequiredSkills(text: string): SkillTag[] {
@@ -319,22 +344,30 @@ export default function requiredSkillRouter(pi: ExtensionAPI) {
   pi.registerCommand("required-skill-router-status", statusCommand);
 
   pi.on("session_start", async (event) => {
-    if (event.reason === "new") {
+    if (event.reason === "new" || event.reason === "resume" || event.reason === "fork") {
       activeRequiredSkills.clear();
       loadedRequiredSkills.clear();
       blindTesterActive = false;
     }
   });
 
+  pi.on("session_tree", async () => {
+    loadedRequiredSkills.clear();
+  });
+
   pi.on("before_agent_start", async (event, ctx) => {
     blindTesterActive = isBlindTesterSystemPrompt(event.systemPrompt);
-    const promptText =
-      "prompt" in event && typeof event.prompt === "string"
-        ? event.prompt
-        : "message" in event && event.message && typeof event.message.content === "string"
-          ? event.message.content
-          : "";
-    const requiredSkills = extractRequiredSkills(promptText);
+    const isUserTurn =
+      ("messageType" in event ? event.messageType === "user" : "prompt" in event) &&
+      "prompt" in event &&
+      typeof event.prompt === "string";
+    const { expandedSkillNames, userText } = isUserTurn
+      ? unwrapInlineSkillExpansion(event.prompt)
+      : { expandedSkillNames: [], userText: "" };
+    for (const expanded of expandedSkillNames) {
+      markSkillAndEquivalentsLoaded(expanded, loadedRequiredSkills);
+    }
+    const requiredSkills = isUserTurn ? extractRequiredSkills(userText) : [];
     const unsettledBeforeTurn = missingRequiredSkills(activeRequiredSkills, loadedRequiredSkills);
 
     activeRequiredSkills.clear();

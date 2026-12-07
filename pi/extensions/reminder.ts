@@ -113,19 +113,36 @@ function replayBranchReminders(ctx: ExtensionContext | undefined, nowMs: number)
       continue;
     }
     if (msg.role !== "toolResult") continue;
-    const details = (msg.details && typeof msg.details === "object" ? msg.details : {}) as Record<string, unknown>;
-    if (msg.toolName === "schedule_reminder" && !msg.isError) {
-      const id = typeof details.id === "string" ? details.id : undefined;
-      const dueAt = typeof details.dueAt === "string" ? details.dueAt : undefined;
-      const message = typeof msg.toolCallId === "string" ? callMessages.get(msg.toolCallId) : undefined;
-      if (id) maxId = Math.max(maxId, parseReminderSeq(id));
-      if (id && dueAt && Number.isFinite(Date.parse(dueAt)) && typeof message === "string" && message.trim()) {
-        active.set(id, { id, dueAt, message });
+    const recordResult = (toolName: unknown, toolCallId: unknown, rawDetails: unknown, isError: unknown) => {
+      const details = (rawDetails && typeof rawDetails === "object" ? rawDetails : {}) as Record<string, unknown>;
+      if (toolName === "schedule_reminder" && isError !== true) {
+        const id = typeof details.id === "string" ? details.id : undefined;
+        const dueAt = typeof details.dueAt === "string" ? details.dueAt : undefined;
+        const fromCall = typeof toolCallId === "string" ? callMessages.get(toolCallId) : undefined;
+        const message = fromCall ?? (typeof details.message === "string" ? details.message : undefined);
+        if (id) maxId = Math.max(maxId, parseReminderSeq(id));
+        if (id && dueAt && Number.isFinite(Date.parse(dueAt)) && typeof message === "string" && message.trim()) {
+          active.set(id, { id, dueAt, message });
+        }
+      } else if (toolName === "cancel_reminder") {
+        const id = typeof details.id === "string" ? details.id : undefined;
+        if (id) maxId = Math.max(maxId, parseReminderSeq(id));
+        if (details.cancelled === true && id) active.delete(id);
       }
-    } else if (msg.toolName === "cancel_reminder") {
-      const id = typeof details.id === "string" ? details.id : undefined;
-      if (id) maxId = Math.max(maxId, parseReminderSeq(id));
-      if (details.cancelled === true && id) active.delete(id);
+    };
+    recordResult(msg.toolName, msg.toolCallId, msg.details, msg.isError);
+    if (Array.isArray(msg.nestedCalls)) {
+      for (const nested of msg.nestedCalls) {
+        if (!nested || typeof nested !== "object") continue;
+        const n = nested as Record<string, unknown>;
+        const args = (n.arguments && typeof n.arguments === "object" ? n.arguments : {}) as Record<string, unknown>;
+        const nestedDetails = (n.details && typeof n.details === "object" ? n.details : {}) as Record<string, unknown>;
+        const mergedDetails =
+          typeof nestedDetails.message === "string" || typeof args.message !== "string"
+            ? nestedDetails
+            : { ...nestedDetails, message: args.message };
+        recordResult(n.toolName ?? n.name, n.toolCallId ?? n.id, mergedDetails, n.isError);
+      }
     }
   }
 
@@ -138,12 +155,14 @@ function replayBranchReminders(ctx: ExtensionContext | undefined, nowMs: number)
 export default function (pi: ExtensionAPI) {
   type Reminder = PendingReminder & { timer: ReturnType<typeof setTimeout> };
   const reminders = new Map<string, Reminder>();
+  const deferredDuringCompaction = new Map<string, PendingReminder>();
   let nextId = 0;
   let sessionActive = false;
+  let compacting = false;
   let context: ExtensionContext | undefined;
   let refreshPanel: (() => void) | undefined;
   let closePanel: (() => void) | undefined;
-  const list = (): PendingReminder[] => [...reminders.values()]
+  const list = (): PendingReminder[] => [...reminders.values(), ...deferredDuringCompaction.values()]
     .sort((a, b) => a.dueAt.localeCompare(b.dueAt))
     .map(({ id, dueAt, message }) => ({ id, dueAt, message }));
   const time = (dueAt: string) => new Date(dueAt).toLocaleString("en-GB", { hour12: false });
@@ -153,38 +172,75 @@ export default function (pi: ExtensionAPI) {
       ? `⏰ ${pending.length}` : undefined);
     refreshPanel?.();
   };
+  const deliver = ({ id, dueAt, message }: PendingReminder) => {
+    pi.sendMessage(
+      {
+        customType: "reminder",
+        content: `${TIMER_EVENT_PREFIX}${JSON.stringify({ id, due: dueAt, note: message })}`,
+        display: true,
+      },
+      { triggerTurn: true, deliverAs: "steer" },
+    );
+  };
+  const flushDeferredAfterCompaction = () => {
+    if (compacting || !sessionActive || deferredDuringCompaction.size === 0) return;
+    const ready = [...deferredDuringCompaction.values()].sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+    deferredDuringCompaction.clear();
+    changed();
+    for (const item of ready) deliver(item);
+  };
   const arm = ({ id, dueAt, message }: PendingReminder, explicitDelayMs?: number) => {
     const existing = reminders.get(id);
     if (existing) clearTimeout(existing.timer);
+    deferredDuringCompaction.delete(id);
     const delayMs = explicitDelayMs ?? Math.min(MAX_TIMEOUT_MS, Math.max(0, Date.parse(dueAt) - Date.now()));
     const timer = setTimeout(() => {
       if (!reminders.delete(id)) return;
+      if (!sessionActive) return;
+      if (compacting) {
+        deferredDuringCompaction.set(id, { id, dueAt, message });
+        changed();
+        return;
+      }
       changed();
-      pi.sendMessage(
-        {
-          customType: "reminder",
-          content: `${TIMER_EVENT_PREFIX}${JSON.stringify({ id, due: dueAt, note: message })}`,
-          display: true,
-        },
-        { triggerTurn: true, deliverAs: "steer" },
-      );
+      deliver({ id, dueAt, message });
     }, delayMs);
     reminders.set(id, { id, dueAt, message, timer });
   };
   const cancel = (id: string) => {
     const reminder = reminders.get(id);
-    if (!reminder) return false;
-    clearTimeout(reminder.timer);
-    reminders.delete(id);
-    changed();
-    return true;
+    if (reminder) {
+      clearTimeout(reminder.timer);
+      reminders.delete(id);
+      changed();
+      return true;
+    }
+    if (deferredDuringCompaction.delete(id)) {
+      changed();
+      return true;
+    }
+    return false;
   };
+
+  pi.on("session_before_compact", () => {
+    compacting = true;
+  });
+  pi.on("session_compact", () => {
+    compacting = false;
+    flushDeferredAfterCompaction();
+  });
+  pi.on("session_compact_failed", () => {
+    compacting = false;
+    flushDeferredAfterCompaction();
+  });
 
   pi.on("session_start", (event, ctx) => {
     context = ctx;
     sessionActive = true;
+    compacting = false;
     for (const reminder of reminders.values()) clearTimeout(reminder.timer);
     reminders.clear();
+    deferredDuringCompaction.clear();
     const stashed = takeReloadSnapshot(ctx);
     const branch = replayBranchReminders(ctx, Date.now());
     const restored = event?.reason === "reload" ? (stashed ? stashed.pending : branch.pending) : [];
@@ -201,6 +257,8 @@ export default function (pi: ExtensionAPI) {
     const pending = list();
     for (const reminder of reminders.values()) clearTimeout(reminder.timer);
     reminders.clear();
+    deferredDuringCompaction.clear();
+    compacting = false;
     if (event?.reason === "reload") {
       if (sessionActive) putReloadSnapshot(targetCtx, { nextId, pending });
     } else {
@@ -361,6 +419,7 @@ export default function (pi: ExtensionAPI) {
     }),
     async execute(_toolCallId, { delay_seconds, message }, signal) {
       if (signal?.aborted) throw new Error("Reminder scheduling cancelled.");
+      if (!sessionActive) throw new Error("Reminder session is inactive.");
       if (!Number.isInteger(delay_seconds) || delay_seconds < 1 || delay_seconds > 2147483) {
         throw new Error("delay_seconds must be an integer between 1 and 2147483.");
       }
@@ -375,7 +434,7 @@ export default function (pi: ExtensionAPI) {
 
       return {
         content: [{ type: "text", text: `Scheduled ${id} for ${dueAt}. You may finish or continue working; no waiting tool is needed.` }],
-        details: { id, dueAt },
+        details: { id, dueAt, message },
       };
     },
   });

@@ -13,7 +13,8 @@ export const MAX_VERTEX_MALFORMED_RETRIES = 2;
 const IMAGE_SIZE_ERROR_RE = /\b413\b[\s\S]*Downloaded image content cannot exceed/i;
 const LEADING_413_PREFIX_RE = /^(?:(?:OpenRouter|Provider|Google|Vertex|[\w -]+)\s+API\s+error\s*\(413\):\s*|413(?:\s*:|\s+|$))/i;
 const OPENROUTER_RETRYABLE_GAP_RE = /Provider finish_reason:\s*error|JSON error injected into SSE stream/i;
-const VERTEX_MALFORMED_RE = /Provider stopped with:\s*MALFORMED_FUNCTION_CALL|Unhandled stop reason:\s*MALFORMED_RESPONSE/i;
+const VERTEX_MALFORMED_RE =
+  /Provider stopped with:\s*(?:MALFORMED_FUNCTION_CALL|MALFORMED_RESPONSE)|Unhandled stop reason:\s*MALFORMED_RESPONSE/i;
 const GEMINI_TURN_MARKER_LEAK_RE =
   /[ \t]*\r?\n?\x0c(?:\r?\n)*(?:USER|ASSISTANT):(?:\r?\n|$)|[ \t]*\r?\n(?:user|model|assistant)[ \t]*\r?\n(?=(?:<runtime-reminder\b|Larva subagent result\b|Reminder \(|\[TIMER_EVENT\]|\[cito\]|\[agent-network\]))|(?<=[。？！.!?\r\n])[ \t]*(?:Human|User|ユーザー|用户):[ \t]*(?=(?:<runtime-reminder\b|Larva subagent result\b|Reminder \(|\[TIMER_EVENT\]|\[cito\]|\[agent-network\]|[^\n]*-\]\s*\r?\n\s*\[-|[^\n]{0,200}-\]\s*$))|[ \t]*\r?\n(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[ \t]*\r?\n)?(?:ユーザー|アシスタント|用户|助手|User|Human|USER):[ \t]*\r?\n+(?:(?:Assistant|ASSISTANT|アシスタント|助手):[ \t]*\r?\n+)?(?:thought\b|<runtime-reminder\b|Larva subagent result\b|\[TIMER_EVENT\])|[ \t]*\r?\n(?=<runtime-reminder\b[^>]*>|Larva subagent result — runtime event\/data\b|\[TIMER_EVENT\] \{"id":)/;
 const GEMINI_TRAILING_SUFFIX_LEAK_RE =
@@ -46,7 +47,12 @@ type ContextMessageLike = AssistantMessageLike & {
 };
 
 function isGeminiTurnBoundary(msg: ContextMessageLike): boolean {
-  if (msg.role === "user" || msg.role === "branchSummary" || msg.role === "compactionSummary") {
+  if (
+    msg.role === "user" ||
+    msg.role === "custom" ||
+    msg.role === "branchSummary" ||
+    msg.role === "compactionSummary"
+  ) {
     return true;
   }
   if (msg.role === "bashExecution" && msg.excludeFromContext !== true) {
@@ -495,12 +501,9 @@ export default function providerResilienceExtension(pi: ExtensionAPI, env: NodeJ
     resetSessionState();
   });
 
-  pi.on("session_switch", async () => {
-    resetSessionState();
-  });
-
-  pi.on("session_fork", async () => {
-    resetSessionState();
+  pi.on("session_tree", async () => {
+    clearPendingSettleTimer();
+    resetRetryCounters();
   });
 
   pi.on("session_shutdown", async () => {

@@ -100,11 +100,11 @@ Typical end-to-end flows:
 
 ## Creating & Extending Commands, Skills, and Roles
 
-Choose the lightest primitive that matches the boundary you need, and place global reusable assets in this repository or project-specific assets under `<project>/.agents/`:
+Choose the lightest primitive that matches the boundary you need, and place global reusable assets in this repository or project-specific assets under `<project>/.pi/` (commands) and `<project>/.agents/` (skills):
 
 | Primitive | Location | When to Create One |
 |---|---|---|
-| **Slash Command** | `pi/prompts/<name>.md` *(global)* or `<project>/.agents/prompts/<name>.md` | Single prompt template with minimal branching, invoked explicitly as `/<name> [args]`. |
+| **Slash Command** | `pi/prompts/<name>.md` *(global)* or `<project>/.pi/prompts/<name>.md` | Single prompt template with minimal branching, invoked explicitly as `/<name> [args]`. |
 | **Skill** | `skills/<name>/SKILL.md` *(global)* or `<project>/.agents/skills/<name>/SKILL.md` | Reusable domain knowledge, analytical lens, or tool workflow loaded on demand by one or more roles (optionally gated via `[REQUIRES_SKILL: <name>]`). |
 | **Role (Persona)** | `agents/<id>[.<variant>].md` + `agents.yaml` | **Only** when the task requires a distinct four-tuple $(\Gamma, \theta, P_{\text{posture}}, S_{\text{contract}})$: mechanical tool/information boundary $\Gamma$, model/thinking route $\theta$, mutually exclusive stance $P_{\text{posture}}$, or machine-validated output schema $S_{\text{contract}}$. If only domain vocabulary or framework knowledge differs, add or widen a **Skill** instead. |
 

@@ -856,3 +856,83 @@ def test_oversized_single_step_monolith_is_rejected_while_bounded_consolidate_an
     assert verdict_exp["decision"] == "reject"
 
 
+def test_post_gate_split_phase_outsourcing_is_rejected_while_prerequisite_and_followup_phases_pass(
+    tmp_path: Path,
+) -> None:
+    # Base: v1 done, v2 in_progress with completed initial work + post-gate repair
+    base = {
+        "version": 1,
+        "project": "split-fuse-fixture",
+        "phases": [
+            {"id": "v1", "status": "done", "steps": [{"id": "v1.s1", "status": "done"}]},
+            {
+                "id": "v2",
+                "status": "in_progress",
+                "depends_on": ["v1"],
+                "steps": [
+                    {"id": "v2.impl", "status": "done", "agent": "software-engineer", "description": _description()},
+                    {"id": "v2.gate", "status": "pending", "agent": "gate-reviewer", "description": "step_type: gate\nrepo_change_policy: no_repo_change"},
+                    {"id": "v2.fix1", "status": "done", "agent": "software-engineer", "description": _description()},
+                ],
+            },
+            {
+                "id": "v3",
+                "status": "pending",
+                "depends_on": ["v2"],
+                "steps": [{"id": "v3.impl", "status": "pending", "agent": "software-engineer", "description": _description()}],
+            },
+        ],
+    }
+
+    # Known-bad: v2 adds newly created unfinished phase v2_extra to v2.depends_on to outsource post-gate repairs
+    outsourced = yaml.safe_load(yaml.safe_dump(base))
+    outsourced["phases"].append(
+        {
+            "id": "v2_extra",
+            "status": "pending",
+            "depends_on": ["v1"],
+            "steps": [{"id": "v2_extra.fix", "status": "pending", "agent": "software-engineer", "description": _description()}],
+        }
+    )
+    outsourced["phases"][1]["depends_on"] = ["v1", "v2_extra"]
+    _, verdict_bad, _, _, _ = _run_adapter(tmp_path, base, outsourced)
+    assert verdict_bad["decision"] == "reject"
+    assert "post-gate repair" in verdict_bad["reason"]
+    assert "v2_extra" in verdict_bad["reason"]
+
+    # Grandfathering: if base ALREADY has v2.depends_on: ["v1", "v2_extra"], benign edits to v2_extra remain approved
+    benign_on_grandfathered = yaml.safe_load(yaml.safe_dump(outsourced))
+    benign_on_grandfathered["phases"][3]["steps"][0]["name"] = "Updated title"
+    _, verdict_grand, _, _, _ = _run_adapter(tmp_path, outsourced, benign_on_grandfathered)
+    assert verdict_grand["decision"] == "approve", verdict_grand
+
+    # Known-good 1: adding a normal follow-up phase v4 (`v4.depends_on: ["v2"]`) without mutating v2.depends_on
+    followup = yaml.safe_load(yaml.safe_dump(base))
+    followup["phases"].append(
+        {
+            "id": "v4",
+            "status": "pending",
+            "depends_on": ["v2"],
+            "steps": [{"id": "v4.impl", "status": "pending", "agent": "software-engineer", "description": _description()}],
+        }
+    )
+    _, verdict_followup, _, _, _ = _run_adapter(tmp_path, base, followup)
+    assert verdict_followup["decision"] == "approve", verdict_followup
+
+    # Known-good 2: inserting a prerequisite phase before an UNSTARTED pending phase v3 (`v3.depends_on: ["v2", "v2b"]`)
+    prereq = yaml.safe_load(yaml.safe_dump(base))
+    prereq["phases"].insert(
+        2,
+        {
+            "id": "v2b",
+            "status": "pending",
+            "depends_on": ["v1"],
+            "steps": [{"id": "v2b.impl", "status": "pending", "agent": "software-engineer", "description": _description()}],
+        },
+    )
+    prereq["phases"][3]["depends_on"] = ["v2", "v2b"]
+    _, verdict_prereq, _, _, _ = _run_adapter(tmp_path, base, prereq)
+    assert verdict_prereq["decision"] == "approve", verdict_prereq
+
+
+

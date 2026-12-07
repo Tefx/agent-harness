@@ -570,6 +570,51 @@ def _validate_phase_repair_fuse(
         )
 
 
+def _validate_post_gate_split_phase_outsourcing(
+    phase_id: str,
+    cand_phase: dict[str, Any],
+    base_phase: dict[str, Any] | None,
+    candidate_phases: dict[str, dict[str, Any]],
+    reasons: list[str],
+) -> None:
+    """Reject outsourcing post-gate repairs of an active phase into a newly attached unfinished phase."""
+    if base_phase is None or cand_phase.get("status") == "done" or base_phase.get("status") == "done":
+        return
+    base_steps = [
+        s
+        for s in (base_phase.get("steps") or [])
+        if isinstance(s, dict) and isinstance(s.get("id"), str)
+    ]
+    base_started = any(s.get("status") in _IMMUTABLE_STATUSES for s in base_steps)
+    if not base_started:
+        return
+    base_repairs = _post_gate_repair_indices(phase_id, base_steps, base_phase)
+    base_gates = [s for s in base_steps if _is_gate_step(s)]
+    gate_already_exercised = any(
+        s.get("status") in _IMMUTABLE_STATUSES or _has_rejection_audit(s)
+        for s in base_gates
+    )
+    if not base_repairs and not gate_already_exercised:
+        return
+
+    base_deps = {
+        dep for dep in (base_phase.get("depends_on") or []) if isinstance(dep, str) and dep
+    }
+    cand_deps = [
+        dep for dep in (cand_phase.get("depends_on") or []) if isinstance(dep, str) and dep
+    ]
+    for dep in cand_deps:
+        if dep in base_deps:
+            continue
+        dep_phase = candidate_phases.get(dep)
+        if dep_phase is not None and dep_phase.get("status") != "done":
+            reasons.append(
+                f"phase {phase_id!r} is already in post-gate repair and cannot add unfinished phase "
+                f"{dep!r} to its depends_on to bypass the repair safety fuse; pause orchestration "
+                "and escalate remaining items to the human"
+            )
+
+
 def _validate_candidate(base: dict[str, Any], candidate: dict[str, Any]) -> None:
     base_steps = _steps_by_id(base)
     candidate_steps = _steps_by_id(candidate)
@@ -626,6 +671,13 @@ def _validate_candidate(base: dict[str, Any], candidate: dict[str, Any]) -> None
         try:
             _validate_phase_repair_fuse(
                 phase_id, cand_phase, base_phases.get(phase_id), reasons
+            )
+            _validate_post_gate_split_phase_outsourcing(
+                phase_id,
+                cand_phase,
+                base_phases.get(phase_id),
+                candidate_phases,
+                reasons,
             )
         except AdmissionRejected as exc:
             reasons.extend(exc.reasons)

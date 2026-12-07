@@ -383,3 +383,77 @@ test("real timer delivers without polling", async () => {
   await Promise.all(s.deliveries);
   assert.equal(s.started.length, 1);
 });
+
+test("defers delivery during compaction, blocks post-shutdown scheduling, and replays codemode/details messages", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const now = 1_700_000_500_000;
+  t.mock.timers.setTime(now);
+  const s = setup();
+
+  // 1. Timer firing mid-compaction waits until session_compact completes before calling sendMessage
+  s.events.get("session_before_compact")({ reason: "threshold" }, s.ctx);
+  const mid = await schedule(s, 5, "fire-during-compact");
+  assert.equal(mid.details.message, "fire-during-compact");
+  t.mock.timers.tick(5000);
+  assert.equal(s.started.length, 0);
+  assert.deepEqual((await pending(s)).map((r) => r.id), [mid.details.id]);
+
+  s.events.get("session_compact")({ reason: "threshold" }, s.ctx);
+  await Promise.all(s.deliveries);
+  assert.equal(s.started.length, 1);
+  assert.match(s.started[0].content, /fire-during-compact/);
+  assert.deepEqual(await pending(s), []);
+
+  // 2. Scheduling after session_shutdown rejects without arming orphan timers
+  s.events.get("session_shutdown")({ reason: "quit" }, s.ctx);
+  await assert.rejects(schedule(s, 5, "after-shutdown"), /inactive/);
+
+  // 3. Branch fallback replay recovers reminders from details.message and codemode nestedCalls
+  const dueCode = new Date(now + 90_000).toISOString();
+  const dueDet = new Date(now + 120_000).toISOString();
+  const branchCtx = {
+    hasUI: true,
+    ui: { setStatus: () => {} },
+    sessionManager: {
+      getSessionId: () => "session-codemode-replay",
+      getBranch: () => [
+        {
+          type: "message",
+          message: {
+            role: "toolResult",
+            toolCallId: "cm-1",
+            toolName: "codemode",
+            isError: false,
+            nestedCalls: [
+              {
+                toolName: "schedule_reminder",
+                toolCallId: "cm-1/1",
+                arguments: { delay_seconds: 90, message: "from-codemode" },
+                details: { id: "reminder-3", dueAt: dueCode },
+                isError: false,
+              },
+            ],
+          },
+        },
+        {
+          type: "message",
+          message: {
+            role: "toolResult",
+            toolCallId: "compacted-away-call",
+            toolName: "schedule_reminder",
+            details: { id: "reminder-4", dueAt: dueDet, message: "from-details" },
+            isError: false,
+          },
+        },
+      ],
+    },
+  };
+  const r = createRuntime({ ctx: branchCtx });
+  r.events.get("session_start")({ reason: "reload" }, branchCtx);
+  const restored = await pending(r);
+  assert.deepEqual(restored, [
+    { id: "reminder-3", dueAt: dueCode, message: "from-codemode" },
+    { id: "reminder-4", dueAt: dueDet, message: "from-details" },
+  ]);
+  r.events.get("session_shutdown")({ reason: "quit" }, branchCtx);
+});

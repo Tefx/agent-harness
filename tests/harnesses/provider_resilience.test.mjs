@@ -886,3 +886,79 @@ test("Pi's intermediate agent_end preserves the retry budget until settlement wi
   assert.equal(state.thinkingLevel, "high");
   await emit("session_shutdown", {});
 });
+
+test("MALFORMED_RESPONSE stop recovery, custom turn boundaries, and session_tree counter reset", async () => {
+  const { emit } = setupExtension();
+
+  // 1. Pi 1.8.0 `Provider stopped with: MALFORMED_RESPONSE` recovers valid toolCall payload cleanly
+  const malformedWithValidTool = {
+    role: "assistant",
+    provider: "google-vertex",
+    stopReason: "error",
+    errorMessage: "Provider stopped with: MALFORMED_RESPONSE",
+    content: [
+      { type: "thinking", thinking: "checking" },
+      { type: "toolCall", id: "call_1", name: "read", arguments: { path: "README.md", offset: 1, limit: 20 } },
+    ],
+  };
+  const recovered = await emit("message_end", { message: malformedWithValidTool });
+  assert.equal(recovered?.message.stopReason, "toolUse");
+  assert.equal(recovered?.message.errorMessage, undefined);
+
+  // 2. Empty/thinking-only `Provider stopped with: MALFORMED_RESPONSE` is NOT falsely recovered as stop
+  const malformedThinkingOnly = {
+    role: "assistant",
+    provider: "google-vertex",
+    stopReason: "error",
+    errorMessage: "Provider stopped with: MALFORMED_RESPONSE",
+    content: [{ type: "thinking", thinking: "truncated" }],
+  };
+  const notRecovered = await emit("message_end", { message: malformedThinkingOnly });
+  assert.equal(notRecovered, undefined); // already retryable in pi-ai
+
+  // 3. `role: "custom"` (e.g. larva-subagent-result / reminder / cito wake) acts as a Gemini turn boundary
+  const prepared = mod.prepareGeminiCrossModelMessages(
+    [
+      {
+        role: "user",
+        content: [{ type: "text", text: "start" }],
+      },
+      {
+        role: "assistant",
+        provider: "openai",
+        api: "openai-responses",
+        model: "gpt-6.2-sol",
+        content: [{ type: "toolCall", id: "old_tc", name: "read", arguments: { path: "a.ts" } }],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "old_tc",
+        toolName: "read",
+        content: [{ type: "text", text: "ok" }],
+      },
+      {
+        role: "custom",
+        customType: "larva-subagent-result",
+        content: "Subagent finished",
+      },
+      {
+        role: "assistant",
+        provider: "google-vertex",
+        api: "google-vertex",
+        model: "gemini-4-hydrogen",
+        content: [{ type: "toolCall", id: "cur_tc", name: "read", arguments: { path: "b.ts" }, thoughtSignature: "SIG_CUR" }],
+      },
+    ],
+    { provider: "google-vertex", api: "google-vertex", id: "gemini-4-hydrogen" },
+  );
+  // Pre-custom-boundary OpenAI message is untouched because `custom` starts the active turn
+  assert.equal(prepared.changed, false);
+
+  // 4. `session_tree` navigation resets retry counters
+  const silentMsg = { role: "assistant", provider: "google-vertex", stopReason: "stop", content: [] };
+  const attempt1 = await emit("message_end", { message: silentMsg });
+  assert.match(attempt1.message.errorMessage, /attempt 1\/2/);
+  await emit("session_tree", { newLeafId: "leaf-other", oldLeafId: "leaf-1" });
+  const resetAfterTree = await emit("message_end", { message: silentMsg });
+  assert.match(resetAfterTree.message.errorMessage, /attempt 1\/2/);
+});
