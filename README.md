@@ -95,7 +95,8 @@ Slash commands package multi-step protocols as reusable entrypoints. **All revie
 Typical end-to-end flows:
 
 - **Cross-module feature or refactor**: `/arch-design <goal>` $\to$ `/plan-dispatch` (automatically routes `Tier 1` point work directly or runs `Wave 1 -> Wave 2` + `gate-reviewer` for `Tier 2`).
-- **Bug investigation or pre-PR check**: `/issue-sweep <symptom>` or `/delta-review` in read-only mode first, then append `fix` once the root cause and scope are confirmed.
+- **Automatic incremental closure inside Vectl**: When Git work runs through Vectl, `dse-closure` engages automatically without manual `/delta-review` calls—`vectl-orchestrator` attaches `[REQUIRES_SKILL: dse-closure]` to code/contract `Tier 1` dispatches, `pathway-auditor` and `structural-auditor` load `dse-closure` on commit-range/`DELTA` reviews, and `gate-reviewer` runs 1-hop caller/sibling checks on `git diff` symbols when no upstream static audit ran. Use `/delta-review` directly for standalone interactive coding or PR review outside Vectl.
+- **Bug investigation or standalone pre-PR check**: `/issue-sweep <symptom>` or `/delta-review` in read-only mode first, then append `fix` once the root cause and scope are confirmed.
 
 ## Creating & Extending Commands, Skills, and Roles
 
