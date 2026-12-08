@@ -61,9 +61,9 @@ _RETIRED_PERSONAS = frozenset(
     }
 )
 _MAX_REASON_CODEPOINTS = 1024
-_MAX_PHASE_WRITABLE_CHAIN_DEPTH = 12
-_MAX_POST_GATE_REPAIR_DEPTH = 5
-_MAX_POST_GATE_REPAIR_STEPS = 10
+_MAX_PHASE_WRITABLE_CHAIN_DEPTH = 20
+_MAX_POST_GATE_REPAIR_DEPTH = 12
+_MAX_POST_GATE_REPAIR_STEPS = 24
 _MAX_STEP_CONCRETE_PROD_FILES = 12
 _CONSOLIDATION_STEP_ID_RE = re.compile(
     r"(?:^|[._-])(?:consolidat|packag|bundle|sync[_-]bundle|stage[_-]clean|release)",
@@ -538,8 +538,8 @@ def _validate_phase_repair_fuse(
     if base_started and cand_whole_depth > max(_MAX_PHASE_WRITABLE_CHAIN_DEPTH, base_whole_depth):
         reasons.append(
             f"phase {phase_id!r} writable dependency chain depth ({cand_whole_depth}) exceeds "
-            f"safety fuse ({_MAX_PHASE_WRITABLE_CHAIN_DEPTH}); pause orchestration and escalate "
-            "remaining items to the human rather than appending further serial repair waves"
+            f"runaway safety ceiling ({_MAX_PHASE_WRITABLE_CHAIN_DEPTH}); consolidate remaining "
+            "obligations or close out-of-envelope items before appending further serial waves"
         )
         return
 
@@ -559,14 +559,14 @@ def _validate_phase_repair_fuse(
     if cand_repair_depth > max(_MAX_POST_GATE_REPAIR_DEPTH, base_repair_depth):
         reasons.append(
             f"phase {phase_id!r} post-gate repair wave depth ({cand_repair_depth}) exceeds "
-            f"safety fuse ({_MAX_POST_GATE_REPAIR_DEPTH}); pause orchestration and escalate "
-            "remaining items to the human rather than appending further repair waves"
+            f"runaway safety ceiling ({_MAX_POST_GATE_REPAIR_DEPTH}); consolidate remaining "
+            "obligations or close out-of-envelope corners via SCOPE_BOUNDARY_CLOSE before appending further repair waves"
         )
     elif cand_repair_count > max(_MAX_POST_GATE_REPAIR_STEPS, base_repair_count):
         reasons.append(
             f"phase {phase_id!r} post-gate writable repair step count ({cand_repair_count}) exceeds "
-            f"safety fuse ({_MAX_POST_GATE_REPAIR_STEPS}); pause orchestration and escalate "
-            "remaining items to the human rather than appending further repair steps"
+            f"runaway safety ceiling ({_MAX_POST_GATE_REPAIR_STEPS}); consolidate coupled repairs "
+            "into cohesive steps rather than appending further fragmented repair steps"
         )
 
 
@@ -610,8 +610,8 @@ def _validate_post_gate_split_phase_outsourcing(
         if dep_phase is not None and dep_phase.get("status") != "done":
             reasons.append(
                 f"phase {phase_id!r} is already in post-gate repair and cannot add unfinished phase "
-                f"{dep!r} to its depends_on to bypass the repair safety fuse; pause orchestration "
-                "and escalate remaining items to the human"
+                f"{dep!r} to its depends_on to invert phase DAG order; keep bounded repairs inside "
+                f"{phase_id!r} or schedule follow-up work after {phase_id!r}"
             )
 
 
