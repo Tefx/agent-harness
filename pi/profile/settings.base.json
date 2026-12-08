@@ -4,13 +4,13 @@
     "enabled": true,
     "modelOverrides": {
       "google-vertex/gemini-4-carbon": {
-        "reserveTokens": 200000
+        "reserveTokens": 680000
       },
       "google-vertex/gemini-4-hydrogen": {
-        "reserveTokens": 200000
+        "reserveTokens": 680000
       },
       "google-vertex/gemini-4-neon": {
-        "reserveTokens": 200000
+        "reserveTokens": 680000
       },
       "openai/gpt-6.2-astra": {
         "reserveTokens": 80000
@@ -19,19 +19,19 @@
         "reserveTokens": 80000
       },
       "openrouter/google/gemini-4-carbon": {
-        "reserveTokens": 200000
+        "reserveTokens": 680000
       },
       "openrouter/google/gemini-4-hydrogen": {
-        "reserveTokens": 200000
+        "reserveTokens": 680000
       },
       "openrouter/google/gemini-4-neon": {
-        "reserveTokens": 200000
+        "reserveTokens": 680000
       },
       "openrouter/openai/gpt-6.2-astra": {
-        "reserveTokens": 200000
+        "reserveTokens": 680000
       },
       "openrouter/openai/gpt-6.2-sol": {
-        "reserveTokens": 200000
+        "reserveTokens": 680000
       }
     }
   },
