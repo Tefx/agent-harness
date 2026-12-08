@@ -452,6 +452,32 @@ export function isLarvaSubagentProcess(env: NodeJS.ProcessEnv = process.env): bo
   return env.LARVA_PI_LAUNCHED === "1" || Number(env.LARVA_PI_SUBAGENT_DEPTH) > 0;
 }
 
+const NON_CONTEXT_LEAF_ENTRY_TYPES = new Set(["usage", "label", "session_info"]);
+
+export type SessionLeafLookup = {
+  getLeafId: () => string | null | undefined;
+  getEntry?: (id: string) => { id: string; parentId: string | null; type: string } | undefined;
+};
+
+export function resolveEffectiveContextLeafId(sessionManager: SessionLeafLookup): string {
+  const rawLeafId = sessionManager.getLeafId() ?? "";
+  if (!rawLeafId || typeof sessionManager.getEntry !== "function") {
+    return rawLeafId;
+  }
+  const visited = new Set<string>();
+  let currentId: string | null = rawLeafId;
+  while (currentId && !visited.has(currentId)) {
+    visited.add(currentId);
+    const entry = sessionManager.getEntry(currentId);
+    if (!entry) break;
+    if (!NON_CONTEXT_LEAF_ENTRY_TYPES.has(entry.type)) {
+      return entry.id;
+    }
+    currentId = entry.parentId;
+  }
+  return currentId ?? "";
+}
+
 export function resolveIdleCompactThresholdTokens(
   ctx: Pick<ExtensionContext, "model"> & { mode?: unknown },
   env: NodeJS.ProcessEnv = process.env,
@@ -467,7 +493,21 @@ export function resolveIdleCompactThresholdTokens(
     : MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS;
 }
 
-export default function providerResilienceExtension(pi: ExtensionAPI, env: NodeJS.ProcessEnv = process.env) {
+export type ProviderResilienceOptions = {
+  idleCompactCooldownMs?: number;
+  idleSettleDelayMs?: number;
+  now?: () => number;
+};
+
+export default function providerResilienceExtension(
+  pi: ExtensionAPI,
+  env: NodeJS.ProcessEnv = process.env,
+  options: ProviderResilienceOptions = {},
+) {
+  const idleCompactCooldownMs = options.idleCompactCooldownMs ?? IDLE_COMPACT_COOLDOWN_MS;
+  const idleSettleDelayMs = options.idleSettleDelayMs ?? IDLE_SETTLE_DELAY_MS;
+  const getNow = options.now ?? Date.now;
+
   let silentStopRetries = 0;
   let vertexMalformedRetries = 0;
   let geminiRoleLeakRetries = 0;
@@ -475,6 +515,9 @@ export default function providerResilienceExtension(pi: ExtensionAPI, env: NodeJ
   let lastCompactLeafId: string | undefined;
   let lastCompactAttemptAt = 0;
   let pendingSettleTimer: ReturnType<typeof setTimeout> | undefined;
+  let deferredSettleAfterCompact:
+    | { ctx: ExtensionContext; sessionId: string; contextLeafId: string }
+    | undefined;
 
   const clearPendingSettleTimer = () => {
     if (pendingSettleTimer !== undefined) {
@@ -491,6 +534,7 @@ export default function providerResilienceExtension(pi: ExtensionAPI, env: NodeJ
 
   const resetSessionState = () => {
     clearPendingSettleTimer();
+    deferredSettleAfterCompact = undefined;
     resetRetryCounters();
     compactionInFlight = false;
     lastCompactLeafId = undefined;
@@ -503,11 +547,14 @@ export default function providerResilienceExtension(pi: ExtensionAPI, env: NodeJ
 
   pi.on("session_tree", async () => {
     clearPendingSettleTimer();
+    deferredSettleAfterCompact = undefined;
     resetRetryCounters();
   });
 
   pi.on("session_shutdown", async () => {
     clearPendingSettleTimer();
+    deferredSettleAfterCompact = undefined;
+    compactionInFlight = false;
     resetRetryCounters();
   });
 
@@ -732,45 +779,98 @@ export default function providerResilienceExtension(pi: ExtensionAPI, env: NodeJ
     }
   });
 
-  pi.on("agent_settled", async (event, ctx) => {
+  const finishCompactionAttempt = () => {
+    compactionInFlight = false;
+    const deferred = deferredSettleAfterCompact;
+    deferredSettleAfterCompact = undefined;
+    if (
+      deferred &&
+      deferred.ctx.sessionManager.getSessionId() === deferred.sessionId &&
+      resolveEffectiveContextLeafId(deferred.ctx.sessionManager) === deferred.contextLeafId &&
+      deferred.contextLeafId !== lastCompactLeafId
+    ) {
+      scheduleIdleCompact(deferred.ctx, deferred.sessionId, deferred.contextLeafId, idleSettleDelayMs);
+    }
+  };
+
+  const scheduleIdleCompact = (
+    ctx: ExtensionContext,
+    sessionId: string,
+    expectedContextLeafId: string,
+    delayMs: number,
+  ) => {
     clearPendingSettleTimer();
-    resetRetryCounters();
-    if (event.aborted) return;
-
-    const sessionId = ctx.sessionManager.getSessionId();
-    const leafId = ctx.sessionManager.getLeafId() ?? "";
-
     pendingSettleTimer = setTimeout(() => {
       pendingSettleTimer = undefined;
-      if (compactionInFlight) return;
       if (ctx.sessionManager.getSessionId() !== sessionId) return;
-      if ((ctx.sessionManager.getLeafId() ?? "") !== leafId) return;
+      const currentContextLeafId = resolveEffectiveContextLeafId(ctx.sessionManager);
+      if (currentContextLeafId !== expectedContextLeafId) return;
+      if (compactionInFlight) {
+        deferredSettleAfterCompact = { ctx, sessionId, contextLeafId: currentContextLeafId };
+        return;
+      }
       if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
       const thresholdTokens = resolveIdleCompactThresholdTokens(ctx, env);
       if (thresholdTokens === null) return;
 
       const tokens = ctx.getContextUsage()?.tokens ?? 0;
       if (tokens <= thresholdTokens) return;
-      if (leafId === lastCompactLeafId) return;
-      const now = Date.now();
-      if (now - lastCompactAttemptAt < IDLE_COMPACT_COOLDOWN_MS) return;
+      if (currentContextLeafId === lastCompactLeafId) return;
+
+      const now = getNow();
+      const elapsed = now - lastCompactAttemptAt;
+      if (lastCompactAttemptAt > 0 && elapsed < idleCompactCooldownMs) {
+        scheduleIdleCompact(
+          ctx,
+          sessionId,
+          currentContextLeafId,
+          Math.max(idleSettleDelayMs, idleCompactCooldownMs - elapsed),
+        );
+        return;
+      }
 
       compactionInFlight = true;
-      lastCompactLeafId = leafId;
+      deferredSettleAfterCompact = undefined;
+      lastCompactLeafId = currentContextLeafId;
       lastCompactAttemptAt = now;
 
       try {
         ctx.compact({
-          onComplete: () => {
-            compactionInFlight = false;
-          },
-          onError: () => {
-            compactionInFlight = false;
-          },
+          onComplete: finishCompactionAttempt,
+          onError: finishCompactionAttempt,
         });
       } catch {
-        compactionInFlight = false;
+        finishCompactionAttempt();
       }
-    }, IDLE_SETTLE_DELAY_MS);
+    }, delayMs);
+    pendingSettleTimer.unref?.();
+  };
+
+  pi.on("session_before_compact", async () => {
+    compactionInFlight = true;
+  });
+
+  pi.on("session_compact", async (_event, ctx) => {
+    clearPendingSettleTimer();
+    deferredSettleAfterCompact = undefined;
+    compactionInFlight = false;
+    lastCompactAttemptAt = getNow();
+    if (ctx?.sessionManager) {
+      lastCompactLeafId = resolveEffectiveContextLeafId(ctx.sessionManager);
+    }
+  });
+
+  pi.on("session_compact_failed", async () => {
+    finishCompactionAttempt();
+  });
+
+  pi.on("agent_settled", async (event, ctx) => {
+    clearPendingSettleTimer();
+    resetRetryCounters();
+    if (event.aborted) return;
+
+    const sessionId = ctx.sessionManager.getSessionId();
+    const contextLeafId = resolveEffectiveContextLeafId(ctx.sessionManager);
+    scheduleIdleCompact(ctx, sessionId, contextLeafId, idleSettleDelayMs);
   });
 }

@@ -404,6 +404,20 @@ test("defers delivery during compaction, blocks post-shutdown scheduling, and re
   assert.match(s.started[0].content, /fire-during-compact/);
   assert.deepEqual(await pending(s), []);
 
+  // 1b. Manual compaction (`reason: "manual"`) flushes on next macrotask after host clears manual compaction state,
+  //     and reload before that macrotask still preserves deferred reminders via ReloadSnapshot.
+  s.events.get("session_before_compact")({ reason: "manual" }, s.ctx);
+  const manualMid = await schedule(s, 5, "fire-during-manual-compact");
+  t.mock.timers.tick(5000);
+  assert.equal(s.started.length, 1);
+  s.events.get("session_compact")({ reason: "manual" }, s.ctx);
+  assert.equal(s.started.length, 1); // still queued for next macrotask so _clearManualCompactionState() runs first
+  t.mock.timers.tick(0);
+  await Promise.all(s.deliveries);
+  assert.equal(s.started.length, 2);
+  assert.match(s.started[1].content, /fire-during-manual-compact/);
+  assert.deepEqual(await pending(s), []);
+
   // 2. Scheduling after session_shutdown rejects without arming orphan timers
   s.events.get("session_shutdown")({ reason: "quit" }, s.ctx);
   await assert.rejects(schedule(s, 5, "after-shutdown"), /inactive/);

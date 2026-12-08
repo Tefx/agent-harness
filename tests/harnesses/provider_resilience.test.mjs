@@ -24,6 +24,7 @@ const {
   LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS,
   MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS,
   isLarvaSubagentProcess,
+  resolveEffectiveContextLeafId,
   resolveIdleCompactThresholdTokens,
   MAX_SILENT_STOP_RETRIES,
   MAX_VERTEX_MALFORMED_RETRIES,
@@ -33,18 +34,21 @@ const {
 function setupExtension({
   sessionId = "sess-1",
   leafId = "leaf-1",
+  entries = undefined,
   tokens = 0,
   idle = true,
   pendingMessages = false,
   contextWindow = 1_048_576,
   mode = "tui",
   env = {},
+  options = undefined,
 } = {}) {
   const handlers = new Map();
   let compactCalls = [];
   let state = {
     sessionId,
     leafId,
+    entries,
     tokens,
     idle,
     pendingMessages,
@@ -79,6 +83,7 @@ function setupExtension({
     sessionManager: {
       getSessionId: () => state.sessionId,
       getLeafId: () => state.leafId,
+      getEntry: (id) => (state.entries ? state.entries.get(id) : undefined),
     },
     isIdle: () => state.idle,
     hasPendingMessages: () => state.pendingMessages,
@@ -88,7 +93,7 @@ function setupExtension({
     },
   };
 
-  providerResilienceExtension(pi, state.env);
+  providerResilienceExtension(pi, state.env, options);
 
   async function emit(name, event) {
     let result;
@@ -961,4 +966,77 @@ test("MALFORMED_RESPONSE stop recovery, custom turn boundaries, and session_tree
   await emit("session_tree", { newLeafId: "leaf-other", oldLeafId: "leaf-1" });
   const resetAfterTree = await emit("message_end", { message: silentMsg });
   assert.match(resetAfterTree.message.errorMessage, /attempt 1\/2/);
+});
+
+test("idle compaction ignores non-context usage/label/session_info leaf advances and reschedules after cooldown or preempted in-flight failure", async () => {
+  const entries = new Map([
+    ["msg-1", { id: "msg-1", parentId: null, type: "message" }],
+    ["usage-1", { id: "usage-1", parentId: "msg-1", type: "usage" }],
+    ["label-1", { id: "label-1", parentId: "usage-1", type: "label" }],
+    ["info-1", { id: "info-1", parentId: "label-1", type: "session_info" }],
+    ["custom-cb", { id: "custom-cb", parentId: "info-1", type: "custom_message" }],
+    ["msg-2", { id: "msg-2", parentId: "custom-cb", type: "message" }],
+    ["msg-3", { id: "msg-3", parentId: "msg-2", type: "message" }],
+    ["compact-1", { id: "compact-1", parentId: "msg-3", type: "compaction" }],
+  ]);
+
+  assert.equal(
+    resolveEffectiveContextLeafId({ getLeafId: () => "info-1", getEntry: (id) => entries.get(id) }),
+    "msg-1",
+  );
+  assert.equal(
+    resolveEffectiveContextLeafId({ getLeafId: () => "custom-cb", getEntry: (id) => entries.get(id) }),
+    "custom-cb",
+  );
+
+  let fakeNow = 10_000;
+  const { emit, state, compactCalls } = setupExtension({
+    leafId: "msg-1",
+    entries,
+    tokens: LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS + 50_000,
+    contextWindow: 1_048_576,
+    options: {
+      idleSettleDelayMs: 15,
+      idleCompactCooldownMs: 60,
+      now: () => fakeNow,
+    },
+  });
+
+  // 1. Subagent `usage` / `label` / `session_info` appended within settle window does NOT cancel idle compaction
+  await emit("agent_settled", { aborted: false });
+  state.leafId = "info-1";
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(compactCalls.length, 1);
+
+  // 2. While compaction #1 is in flight, a callback turn (`msg-2`) runs and settles;
+  //    compaction #1 is then cancelled (`onError`), and once cooldown elapses `msg-2` compacts automatically.
+  fakeNow = 10_020;
+  state.leafId = "msg-2";
+  await emit("agent_settled", { aborted: false });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(compactCalls.length, 1); // still in flight
+
+  fakeNow = 10_030;
+  await emit("session_compact_failed", { reason: "manual", aborted: true });
+  compactCalls[0].onError();
+  // Remaining cooldown is 30ms (60 - (10030 - 10000)); advance clock so cooldown is satisfied when timer fires
+  fakeNow = 10_070;
+  await new Promise((r) => setTimeout(r, 65));
+  assert.equal(compactCalls.length, 2);
+
+  // 3. If compaction #2 fails on `msg-2` WITHOUT any new context turn, same-leaf guard prevents retry loop
+  fakeNow = 10_200;
+  compactCalls[1].onError();
+  await emit("agent_settled", { aborted: false });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(compactCalls.length, 2);
+
+  // 4. External `/compact` (`session_compact`) records the new compaction leaf and clears pending timers
+  state.leafId = "msg-3";
+  await emit("agent_settled", { aborted: false });
+  state.leafId = "compact-1";
+  state.tokens = 90_000;
+  await emit("session_compact", { reason: "manual" });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(compactCalls.length, 2);
 });

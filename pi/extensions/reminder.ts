@@ -159,9 +159,16 @@ export default function (pi: ExtensionAPI) {
   let nextId = 0;
   let sessionActive = false;
   let compacting = false;
+  let postManualCompactFlushTimer: ReturnType<typeof setTimeout> | undefined;
   let context: ExtensionContext | undefined;
   let refreshPanel: (() => void) | undefined;
   let closePanel: (() => void) | undefined;
+  const clearPostManualCompactFlushTimer = () => {
+    if (postManualCompactFlushTimer !== undefined) {
+      clearTimeout(postManualCompactFlushTimer);
+      postManualCompactFlushTimer = undefined;
+    }
+  };
   const list = (): PendingReminder[] => [...reminders.values(), ...deferredDuringCompaction.values()]
     .sort((a, b) => a.dueAt.localeCompare(b.dueAt))
     .map(({ id, dueAt, message }) => ({ id, dueAt, message }));
@@ -223,13 +230,25 @@ export default function (pi: ExtensionAPI) {
   };
 
   pi.on("session_before_compact", () => {
+    clearPostManualCompactFlushTimer();
     compacting = true;
   });
-  pi.on("session_compact", () => {
+  pi.on("session_compact", (event) => {
     compacting = false;
+    clearPostManualCompactFlushTimer();
+    if ((event as { reason?: unknown } | undefined)?.reason === "manual") {
+      if (!sessionActive || deferredDuringCompaction.size === 0) return;
+      postManualCompactFlushTimer = setTimeout(() => {
+        postManualCompactFlushTimer = undefined;
+        flushDeferredAfterCompaction();
+      }, 0);
+      postManualCompactFlushTimer.unref?.();
+      return;
+    }
     flushDeferredAfterCompaction();
   });
   pi.on("session_compact_failed", () => {
+    clearPostManualCompactFlushTimer();
     compacting = false;
     flushDeferredAfterCompaction();
   });
@@ -238,6 +257,7 @@ export default function (pi: ExtensionAPI) {
     context = ctx;
     sessionActive = true;
     compacting = false;
+    clearPostManualCompactFlushTimer();
     for (const reminder of reminders.values()) clearTimeout(reminder.timer);
     reminders.clear();
     deferredDuringCompaction.clear();
@@ -255,6 +275,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", (event, ctx) => {
     const targetCtx = ctx ?? context;
     const pending = list();
+    clearPostManualCompactFlushTimer();
     for (const reminder of reminders.values()) clearTimeout(reminder.timer);
     reminders.clear();
     deferredDuringCompaction.clear();
