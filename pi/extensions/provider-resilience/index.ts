@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
@@ -22,7 +21,6 @@ const GEMINI_TRAILING_SUFFIX_LEAK_RE =
 const GEMINI_DRAFT_BRIDGE_HINT_RE =
   /(?:\]#|[!$*`]\])\s*(?:WAIT\b|Wait\b|Let's\s+(?:make\s+sure|check|emit|output|remove)\b|\[Tool calls:\s*none\])|<\/?thought>/;
 const COMPLETE_TEXT_TERMINAL_RE = /[。？！.!?”’"'`)\]}]\s*$/;
-const SUBAGENT_OUTPUT_ARTIFACT_PATH_RE = /(?:^|[\\/])subagent-output-artifacts[\\/][^\\/]+\.txt$/;
 
 export const GOOGLE_SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator";
 const GOOGLE_THOUGHT_SIGNATURE_APIS = new Set(["google-vertex", "google-generative-ai", "google-gemini-cli"]);
@@ -61,6 +59,8 @@ function isGeminiTurnBoundary(msg: ContextMessageLike): boolean {
   return false;
 }
 
+// Adapt same-turn functionCall thoughtSignature values here until @earendil-works/pi-ai
+// handles Gemini model switches without dropping the signature on the wire.
 export function prepareGeminiCrossModelMessages<T extends ContextMessageLike>(
   messages: readonly T[],
   targetModel?: TargetModelLike | null,
@@ -260,119 +260,12 @@ export function sanitizeGeminiAssistantMessage<T extends AssistantMessageLike>(
   return { message: { ...msg, content: nextContent }, changed: true, roleLeak };
 }
 
-export function stripGeminiHallucinatedSubagentArtifactReads<T extends AssistantMessageLike>(
-  msg: T,
-  fileExists: (path: string) => boolean = existsSync,
-): { message: T; changed: boolean } {
-  if (
-    !msg ||
-    msg.role !== "assistant" ||
-    (msg.provider !== "google-vertex" &&
-      msg.provider !== "google-generative-ai" &&
-      msg.provider !== "google-gemini-cli") ||
-    !Array.isArray(msg.content)
-  ) {
-    return { message: msg, changed: false };
-  }
-
-  let strippedCount = 0;
-  let inheritedThoughtSignature: string | undefined;
-  const keptBlocks: ContentBlockLike[] = [];
-
-  for (const rawBlock of msg.content) {
-    if (!rawBlock || typeof rawBlock !== "object") {
-      keptBlocks.push(rawBlock as ContentBlockLike);
-      continue;
-    }
-    const block = rawBlock as ContentBlockLike & {
-      name?: unknown;
-      arguments?: { path?: unknown } | null;
-      text?: unknown;
-    };
-    const pathArg =
-      block.type === "toolCall" &&
-      block.name === "read" &&
-      block.arguments &&
-      typeof block.arguments === "object" &&
-      typeof block.arguments.path === "string"
-        ? block.arguments.path
-        : null;
-
-    if (pathArg && SUBAGENT_OUTPUT_ARTIFACT_PATH_RE.test(pathArg) && !fileExists(pathArg)) {
-      strippedCount += 1;
-      if (
-        inheritedThoughtSignature === undefined &&
-        typeof block.thoughtSignature === "string" &&
-        block.thoughtSignature.length > 0
-      ) {
-        inheritedThoughtSignature = block.thoughtSignature;
-      }
-      continue;
-    }
-    keptBlocks.push(block);
-  }
-
-  if (strippedCount === 0) {
-    return { message: msg, changed: false };
-  }
-
-  let survivingToolCalls = 0;
-  let hasVisibleText = false;
-  let signatureAttached = false;
-  const nextContent = keptBlocks.map((block) => {
-    if (!block || typeof block !== "object") return block;
-    if (block.type === "text" && typeof (block as { text?: unknown }).text === "string") {
-      if (((block as { text: string }).text).trim().length > 0) {
-        hasVisibleText = true;
-      }
-      return block;
-    }
-    if (block.type === "toolCall") {
-      survivingToolCalls += 1;
-      if (!signatureAttached) {
-        signatureAttached = true;
-        if (
-          inheritedThoughtSignature &&
-          (typeof block.thoughtSignature !== "string" || block.thoughtSignature.length === 0)
-        ) {
-          return { ...block, thoughtSignature: inheritedThoughtSignature };
-        }
-      }
-    }
-    return block;
-  });
-
-  if (survivingToolCalls > 0) {
-    return {
-      message: { ...msg, content: nextContent },
-      changed: true,
-    };
-  }
-
-  if (!hasVisibleText) {
-    nextContent.push({
-      type: "text",
-      text: "Subagent run(s) in progress; yielding for completion callbacks.",
-    });
-  }
-
-  return {
-    message: {
-      ...msg,
-      stopReason: msg.stopReason === "toolUse" ? "stop" : msg.stopReason,
-      content: nextContent,
-    },
-    changed: true,
-  };
-}
-
 type AssistantMessageLike = {
   role?: unknown;
   provider?: unknown;
   stopReason?: unknown;
   errorMessage?: unknown;
   content?: unknown;
-  [key: string]: unknown;
 };
 
 export function hasNonEmptyTextOrToolCall(content: unknown): boolean {
@@ -480,9 +373,7 @@ export function resolveEffectiveContextLeafId(sessionManager: SessionLeafLookup)
 
 export function resolveIdleCompactThresholdTokens(
   ctx: Pick<ExtensionContext, "model"> & { mode?: unknown },
-  env: NodeJS.ProcessEnv = process.env,
 ): number | null {
-  if (isLarvaSubagentProcess(env)) return null;
   if (ctx.mode !== undefined && ctx.mode !== "tui") return null;
   const contextWindow = ctx.model?.contextWindow;
   if (typeof contextWindow !== "number" || !Number.isFinite(contextWindow) || contextWindow <= 0) {
@@ -491,6 +382,19 @@ export function resolveIdleCompactThresholdTokens(
   return contextWindow >= LARGE_WINDOW_MIN_CONTEXT_TOKENS
     ? LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS
     : MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS;
+}
+
+type DeferredSettle = { ctx: ExtensionContext; sessionId: string; contextLeafId: string };
+
+type LarvaRuntimeState = {
+  readiness: "initializing" | "ready" | "reloading" | "stopped";
+  isLaunchedChild: boolean;
+  subagentDepth: number;
+  subagents: { inFlightTotal: number };
+};
+
+function larvaFleetIdle(state: LarvaRuntimeState): boolean {
+  return state.readiness === "ready" && state.subagents.inFlightTotal === 0;
 }
 
 export type ProviderResilienceOptions = {
@@ -515,9 +419,9 @@ export default function providerResilienceExtension(
   let lastCompactLeafId: string | undefined;
   let lastCompactAttemptAt = 0;
   let pendingSettleTimer: ReturnType<typeof setTimeout> | undefined;
-  let deferredSettleAfterCompact:
-    | { ctx: ExtensionContext; sessionId: string; contextLeafId: string }
-    | undefined;
+  let deferredSettleAfterCompact: DeferredSettle | undefined;
+  let deferredSettleForLarva: DeferredSettle | undefined;
+  let sawLarvaRuntimeState = false;
 
   const clearPendingSettleTimer = () => {
     if (pendingSettleTimer !== undefined) {
@@ -532,9 +436,14 @@ export default function providerResilienceExtension(
     geminiRoleLeakRetries = 0;
   };
 
-  const resetSessionState = () => {
+  const clearSettles = () => {
     clearPendingSettleTimer();
     deferredSettleAfterCompact = undefined;
+    deferredSettleForLarva = undefined;
+  };
+
+  const resetSessionState = () => {
+    clearSettles();
     resetRetryCounters();
     compactionInFlight = false;
     lastCompactLeafId = undefined;
@@ -546,14 +455,13 @@ export default function providerResilienceExtension(
   });
 
   pi.on("session_tree", async () => {
-    clearPendingSettleTimer();
-    deferredSettleAfterCompact = undefined;
+    clearSettles();
     resetRetryCounters();
   });
 
   pi.on("session_shutdown", async () => {
-    clearPendingSettleTimer();
-    deferredSettleAfterCompact = undefined;
+    unsubscribeLarva?.();
+    clearSettles();
     compactionInFlight = false;
     resetRetryCounters();
   });
@@ -598,7 +506,7 @@ export default function providerResilienceExtension(
   });
 
   pi.on("message_end", async (event, ctx) => {
-    const msg = (event as { message?: AssistantMessageLike }).message;
+    const msg = event.message;
     if (!msg || msg.role !== "assistant") {
       return;
     }
@@ -661,11 +569,10 @@ export default function providerResilienceExtension(
       // 3. Route transient OpenRouter stream errors missing from pi-ai's retry regex
       //    into Pi's native backoff retry, while honoring overflow and quota/billing exclusions.
       if (msg.stopReason === "error" && OPENROUTER_RETRYABLE_GAP_RE.test(errorMessage)) {
-        const original = msg as Parameters<typeof isRetryableAssistantError>[0];
-        if (isContextOverflow(original, ctx.model?.contextWindow)) {
+        if (isContextOverflow(msg, ctx.model?.contextWindow)) {
           return;
         }
-        if (isRetryableAssistantError(original)) {
+        if (isRetryableAssistantError(msg)) {
           return;
         }
         const prefixed = {
@@ -684,12 +591,9 @@ export default function providerResilienceExtension(
       msg.provider === "google-generative-ai" ||
       msg.provider === "google-gemini-cli"
     ) {
-      const sanitized = sanitizeGeminiAssistantMessage(msg);
-      const artifactFiltered = stripGeminiHallucinatedSubagentArtifactReads(sanitized.message);
-      const effectiveMsg = artifactFiltered.message;
-      const effectiveChanged = sanitized.changed || artifactFiltered.changed;
+      const { message: effectiveMsg, changed: effectiveChanged, roleLeak } = sanitizeGeminiAssistantMessage(msg);
 
-      if (sanitized.roleLeak && (msg.stopReason === "stop" || msg.stopReason === "toolUse")) {
+      if (roleLeak && (msg.stopReason === "stop" || msg.stopReason === "toolUse")) {
         geminiRoleLeakRetries += 1;
         if (geminiRoleLeakRetries <= MAX_VERTEX_MALFORMED_RETRIES) {
           const candidate = {
@@ -749,11 +653,10 @@ export default function providerResilienceExtension(
             return { message: recovered.message as unknown as typeof event.message };
           }
 
-          const original = msg as Parameters<typeof isRetryableAssistantError>[0];
-          if (isContextOverflow(original, ctx.model?.contextWindow)) {
+          if (isContextOverflow(msg, ctx.model?.contextWindow)) {
             return;
           }
-          if (isRetryableAssistantError(original)) {
+          if (isRetryableAssistantError(msg)) {
             return;
           }
 
@@ -779,10 +682,7 @@ export default function providerResilienceExtension(
     }
   });
 
-  const finishCompactionAttempt = () => {
-    compactionInFlight = false;
-    const deferred = deferredSettleAfterCompact;
-    deferredSettleAfterCompact = undefined;
+  const resumeSettle = (deferred: DeferredSettle | undefined) => {
     if (
       deferred &&
       deferred.ctx.sessionManager.getSessionId() === deferred.sessionId &&
@@ -791,6 +691,12 @@ export default function providerResilienceExtension(
     ) {
       scheduleIdleCompact(deferred.ctx, deferred.sessionId, deferred.contextLeafId, idleSettleDelayMs);
     }
+  };
+
+  const finishCompactionAttempt = () => {
+    compactionInFlight = false;
+    resumeSettle(deferredSettleAfterCompact);
+    deferredSettleAfterCompact = undefined;
   };
 
   const scheduleIdleCompact = (
@@ -809,8 +715,22 @@ export default function providerResilienceExtension(
         deferredSettleAfterCompact = { ctx, sessionId, contextLeafId: currentContextLeafId };
         return;
       }
+      let state: LarvaRuntimeState | undefined;
+      pi.events?.emit?.("larva:get-runtime-state:v1", {
+        reply(snapshot: LarvaRuntimeState) {
+          sawLarvaRuntimeState = true;
+          state = snapshot;
+        },
+      });
+      if (state && (state.isLaunchedChild || state.subagentDepth > 0)) return;
+      // An observed responder can disappear during reload. Silence is not an idle fleet.
+      if (state ? !larvaFleetIdle(state) : sawLarvaRuntimeState) {
+        deferredSettleForLarva = { ctx, sessionId, contextLeafId: currentContextLeafId };
+        return;
+      }
+      if (!state && isLarvaSubagentProcess(env)) return;
       if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
-      const thresholdTokens = resolveIdleCompactThresholdTokens(ctx, env);
+      const thresholdTokens = resolveIdleCompactThresholdTokens(ctx);
       if (thresholdTokens === null) return;
 
       const tokens = ctx.getContextUsage()?.tokens ?? 0;
@@ -846,13 +766,22 @@ export default function providerResilienceExtension(
     pendingSettleTimer.unref?.();
   };
 
+  const unsubscribeLarva = pi.events?.on?.("larva:runtime-state-changed:v1", (snapshot) => {
+    sawLarvaRuntimeState = true;
+    const state = snapshot as LarvaRuntimeState;
+    if (!state.isLaunchedChild && state.subagentDepth === 0 && larvaFleetIdle(state)) {
+      const deferred = deferredSettleForLarva;
+      deferredSettleForLarva = undefined;
+      resumeSettle(deferred);
+    }
+  });
+
   pi.on("session_before_compact", async () => {
     compactionInFlight = true;
   });
 
   pi.on("session_compact", async (_event, ctx) => {
-    clearPendingSettleTimer();
-    deferredSettleAfterCompact = undefined;
+    clearSettles();
     compactionInFlight = false;
     lastCompactAttemptAt = getNow();
     if (ctx?.sessionManager) {
@@ -866,6 +795,7 @@ export default function providerResilienceExtension(
 
   pi.on("agent_settled", async (event, ctx) => {
     clearPendingSettleTimer();
+    deferredSettleForLarva = undefined;
     resetRetryCounters();
     if (event.aborted) return;
 

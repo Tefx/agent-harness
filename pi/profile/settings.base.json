@@ -45,9 +45,6 @@
   ],
   "enableInstallTelemetry": false,
   "httpIdleTimeoutMs": 1200000,
-  "larva": {
-    "defaultPersona": "general"
-  },
   "nunc": {
     "memoryTools": true,
     "model": "openrouter/openai/gpt-6.1-terra:medium",

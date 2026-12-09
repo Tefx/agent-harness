@@ -8,6 +8,7 @@ const root = process.env.PI_PACKAGE_ROOT;
 if (!root) throw new Error("Set PI_PACKAGE_ROOT to the installed Pi package directory.");
 
 const require = createRequire(resolve(root, "package.json"));
+const { createEventBus } = await import(resolve(root, "dist/index.js"));
 const { createJiti } = require("jiti");
 const jiti = createJiti(import.meta.url, {
   alias: {
@@ -59,6 +60,7 @@ function setupExtension({
   };
 
   const pi = {
+    events: createEventBus(),
     on: (name, fn) => {
       if (!handlers.has(name)) handlers.set(name, []);
       handlers.get(name).push(fn);
@@ -104,7 +106,7 @@ function setupExtension({
     return result;
   }
 
-  return { emit, ctx, state, compactCalls };
+  return { emit, ctx, state, compactCalls, events: pi.events };
 }
 
 test("helper parsing distinguishes empty/thinking-only content and resolves window/subagent thresholds", () => {
@@ -118,10 +120,9 @@ test("helper parsing distinguishes empty/thinking-only content and resolves wind
   assert.equal(isLarvaSubagentProcess({ LARVA_PI_LAUNCHED: "1" }), true);
   assert.equal(isLarvaSubagentProcess({ LARVA_PI_SUBAGENT_DEPTH: "1" }), true);
 
-  assert.equal(resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 1_048_576 } }, {}), LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS);
-  assert.equal(resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 400_000 } }, {}), MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS);
-  assert.equal(resolveIdleCompactThresholdTokens({ mode: "rpc", model: { contextWindow: 1_048_576 } }, {}), null);
-  assert.equal(resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 1_048_576 } }, { LARVA_PI_LAUNCHED: "1" }), null);
+  assert.equal(resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 1_048_576 } }), LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS);
+  assert.equal(resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 400_000 } }), MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS);
+  assert.equal(resolveIdleCompactThresholdTokens({ mode: "rpc", model: { contextWindow: 1_048_576 } }), null);
 });
 
 test("413 image errors are normalized BEFORE retry checks and never match overflow or retry", async () => {
@@ -333,6 +334,85 @@ test("agent_settled compacts interactive TUI sessions by model contextWindow, sk
   await emit("agent_settled", { aborted: false });
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(compactCalls.length, 1);
+});
+
+const larvaReady = { readiness: "ready", isLaunchedChild: false, subagentDepth: 0,
+  subagents: { inFlightTotal: 0, unconfirmedCleanup: 1 } };
+
+for (const busy of ["running", "settling", "pendingResultCallbacks", "initializing", "reloading", "stopped"]) {
+  test(`idle compaction waits for Larva (${busy}) and resumes once at ready`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { emit, events, compactCalls } = setupExtension({ tokens: 300_000 });
+    let snapshot = larvaReady;
+    events.on("larva:get-runtime-state:v1", ({ reply }) => reply(snapshot));
+    await emit("agent_settled", { aborted: false });
+    // The decision belongs to the timer, not to the earlier agent_settled notification.
+    snapshot = ["running", "settling", "pendingResultCallbacks"].includes(busy)
+      ? { ...larvaReady, subagents: { [busy]: 1, inFlightTotal: 1 } }
+      : { ...larvaReady, readiness: busy };
+    t.mock.timers.tick(50);
+    assert.equal(compactCalls.length, 0);
+    snapshot = larvaReady;
+    events.emit("larva:runtime-state-changed:v1", snapshot);
+    events.emit("larva:runtime-state-changed:v1", snapshot);
+    t.mock.timers.tick(50);
+    assert.equal(compactCalls.length, 1); // Unconfirmed post-delivery cleanup is not in flight.
+  });
+}
+
+test("after observing Larva, a missing reload responder cannot authorize compaction", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const observedBy of ["reply", "event"]) {
+    const { emit, events, compactCalls } = setupExtension({ tokens: 300_000 });
+    const reloading = { ...larvaReady, readiness: "reloading" };
+    if (observedBy === "reply") {
+      const off = events.on("larva:get-runtime-state:v1", ({ reply }) => reply(reloading));
+      await emit("agent_settled", {});
+      t.mock.timers.tick(50);
+      off();
+    } else {
+      events.emit("larva:runtime-state-changed:v1", reloading);
+    }
+    await emit("agent_settled", {});
+    t.mock.timers.tick(50);
+    assert.equal(compactCalls.length, 0, observedBy);
+    events.on("larva:get-runtime-state:v1", ({ reply }) => reply(larvaReady));
+    events.emit("larva:runtime-state-changed:v1", larvaReady);
+    t.mock.timers.tick(50);
+    assert.equal(compactCalls.length, 1, observedBy);
+  }
+});
+
+test("Larva-launched children never compact, even after a ready notification", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const child of [{ isLaunchedChild: true }, { subagentDepth: 1 }]) {
+    const { emit, events, compactCalls } = setupExtension({ tokens: 300_000 });
+    const off = events.on("larva:get-runtime-state:v1", ({ reply }) => reply({ ...larvaReady, ...child }));
+    await emit("agent_settled", {});
+    t.mock.timers.tick(50);
+    off();
+    events.on("larva:get-runtime-state:v1", ({ reply }) => reply(larvaReady));
+    events.emit("larva:runtime-state-changed:v1", larvaReady);
+    t.mock.timers.tick(50);
+    assert.equal(compactCalls.length, 0);
+  }
+});
+
+test("a deferred Larva settle cannot cross session, leaf or lifecycle boundaries", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const boundary of ["sessionId", "leafId", "session_start", "session_tree", "session_shutdown", "session_compact"]) {
+    const { emit, events, state, compactCalls } = setupExtension({ tokens: 300_000 });
+    let snapshot = { ...larvaReady, readiness: "reloading" };
+    events.on("larva:get-runtime-state:v1", ({ reply }) => reply(snapshot));
+    await emit("agent_settled", {});
+    t.mock.timers.tick(50);
+    if (boundary in state) state[boundary] = "other";
+    else await emit(boundary, {});
+    snapshot = larvaReady;
+    events.emit("larva:runtime-state-changed:v1", snapshot);
+    t.mock.timers.tick(50);
+    assert.equal(compactCalls.length, 0, boundary);
+  }
 });
 
 test("agent_settled applies 220K threshold for 400K-window GPT models and 260K threshold for 1M-window models across all interactive personas", async () => {
@@ -775,86 +855,16 @@ test("google-vertex strips Japanese/multilingual Wed/ユーザー:/Assistant:/th
   );
 });
 
-test("google-vertex strips hallucinated non-existent subagent-output-artifacts read toolCalls at message_end while preserving valid sibling toolCalls and thoughtSignature", async () => {
+test("message_end leaves missing artifact reads intact for Larva's tool_call gate", async () => {
   const { emit } = setupExtension();
-  const existingArtifactPath = new URL(import.meta.url).pathname;
-
-  // Case 1: Mixed batch — hallucinated first read toolCall holds thoughtSignature, followed by valid read toolCall
-  const mixedBatchMsg = {
-    role: "assistant",
-    provider: "google-vertex",
-    stopReason: "toolUse",
-    content: [
-      {
-        type: "thinking",
-        thinking: "**Processing Child Session Data**\nI'm focusing on interpreting the output from child sessions...",
-      },
-      {
-        type: "toolCall",
-        id: "call_hallucinated_artifact",
-        name: "read",
-        arguments: {
-          path: "/home/alice/.pi/larva/subagent-output-artifacts/2026-11-23T07-40-14-700Z-fake.js-26c6244f12beac82.txt",
-          offset: 1,
-          limit: 100,
-        },
-        thoughtSignature: "SIG_FROM_FIRST_TOOL_CALL",
-      },
-      {
-        type: "toolCall",
-        id: "call_valid_source_read",
-        name: "read",
-        arguments: {
-          path: existingArtifactPath,
-          offset: 1,
-          limit: 40,
-        },
-      },
-    ],
+  const message = {
+    role: "assistant", provider: "google-vertex", stopReason: "toolUse",
+    content: [{ type: "toolCall", id: "1", name: "read", thoughtSignature: "sig",
+      arguments: { path: "/home/alice/.pi/larva/subagent-output-artifacts/missing.txt" } }],
   };
-
-  const mixedRes = await emit("message_end", { message: mixedBatchMsg });
-  assert.ok(mixedRes?.message);
-  assert.equal(mixedRes.message.stopReason, "toolUse");
-  assert.equal(mixedRes.message.content.length, 2);
-  assert.equal(mixedRes.message.content[1].id, "call_valid_source_read");
-  assert.equal(mixedRes.message.content[1].thoughtSignature, "SIG_FROM_FIRST_TOOL_CALL");
-
-  // Case 2: Pure hallucinated artifact read turn — stripped and converted to stopReason="stop" so the turn yields cleanly
-  const pureHallucinationMsg = {
-    role: "assistant",
-    provider: "google-vertex",
-    stopReason: "toolUse",
-    content: [
-      {
-        type: "thinking",
-        thinking: "**Processing Child Outputs**\nI'm focusing on interpreting the output from subagents...",
-      },
-      {
-        type: "toolCall",
-        id: "call_only_hallucinated_artifact",
-        name: "read",
-        arguments: {
-          path: "/home/alice/.pi/larva/subagent-output-artifacts/2026-11-23T07-50-19-048Z-fake.js-b9be0f82c155dd38.txt",
-          offset: 1,
-          limit: 150,
-        },
-        thoughtSignature: "SIG_ONLY",
-      },
-    ],
-  };
-
-  const pureRes = await emit("message_end", { message: pureHallucinationMsg });
-  assert.ok(pureRes?.message);
-  assert.equal(pureRes.message.stopReason, "stop");
-  assert.equal(
-    pureRes.message.content.some((b) => b.type === "toolCall"),
-    false,
-  );
-  assert.equal(
-    pureRes.message.content.some((b) => b.type === "text" && b.text.includes("yielding for completion callbacks")),
-    true,
-  );
+  const original = structuredClone(message);
+  assert.equal(await emit("message_end", { message }), undefined);
+  assert.deepEqual(message, original);
 });
 
 test("marker-free dedup requires exact whole-block equality", () => {

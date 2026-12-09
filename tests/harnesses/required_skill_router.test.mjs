@@ -8,7 +8,7 @@ const sdk = process.env.PI_PACKAGE_ROOT;
 if (!sdk) throw new Error("Set PI_PACKAGE_ROOT to the installed Pi package directory.");
 const require = createRequire(resolve(sdk, "package.json"));
 const { createJiti } = require("jiti");
-const { default: router } = await createJiti(import.meta.url).import(
+const { default: router, resolveLarvaActivePersonaId } = await createJiti(import.meta.url).import(
   fileURLToPath(new URL("../../pi/extensions/required-skill-router/index.ts", import.meta.url)),
 );
 
@@ -247,4 +247,118 @@ test("required-skill-router detects blind-tester via larva:resolve-system-prompt
   const blocked = await handlers.get("tool_call")({ toolName: "read", input: { path: "src/secret.ts" } }, ctx);
   assert.equal(blocked?.block, true);
   assert.match(blocked.reason, /blind-tester/);
+});
+
+test("resolveLarvaActivePersonaId returns persona id for ready/reloading, null for activePersona:null/stopped, and undefined for initializing/no reply", () => {
+  const emitWith = (runtimeState) => ({
+    events: {
+      emit(channel, payload) {
+        if (channel === "larva:get-runtime-state:v1" && runtimeState !== undefined) {
+          payload.reply(runtimeState);
+        }
+      },
+    },
+  });
+
+  for (const readiness of ["ready", "reloading"]) {
+    assert.equal(
+      resolveLarvaActivePersonaId(emitWith({ schemaVersion: 1, readiness, activePersona: { id: "executor", specDigest: "sha256:111" } })),
+      "executor",
+    );
+    assert.equal(
+      resolveLarvaActivePersonaId(emitWith({ schemaVersion: 1, readiness, activePersona: null })),
+      null,
+    );
+  }
+
+  assert.equal(
+    resolveLarvaActivePersonaId(emitWith({ schemaVersion: 1, readiness: "stopped", activePersona: { id: "blind-tester", specDigest: "sha256:222" } })),
+    null,
+  );
+  assert.equal(
+    resolveLarvaActivePersonaId(emitWith({ schemaVersion: 1, readiness: "initializing", activePersona: null })),
+    undefined,
+  );
+  assert.equal(resolveLarvaActivePersonaId(emitWith(undefined)), undefined);
+});
+
+test("required-skill-router enforces blind-tester via runtime-state authority, falls back only on initializing/no reply, and respects persona transitions in tool_call", async () => {
+  const blindPrompt = "Header\n<!-- larva-spec: blind-tester@sha256:0123456789abcdef -->\n# Blind Tester";
+
+  // 1. ready + activePersona.id === "blind-tester" blocks even with plain prompt and no resolve-system-prompt responder
+  {
+    const handlers = new Map();
+    router({
+      on: (name, handler) => handlers.set(name, handler),
+      registerCommand() {},
+      events: {
+        emit(channel, payload) {
+          if (channel === "larva:get-runtime-state:v1") {
+            payload.reply({ schemaVersion: 1, readiness: "ready", activePersona: { id: "blind-tester", specDigest: "sha256:abc" } });
+          }
+        },
+      },
+    });
+    const ctx = { getSystemPrompt: () => "Plain base prompt", sessionManager: { getBranch: () => [] } };
+    await handlers.get("before_agent_start")({ messageType: "user", prompt: "Check CLI", systemPrompt: "Plain base prompt" }, ctx);
+    const blocked = await handlers.get("tool_call")({ toolName: "read", input: { path: "src/secret.ts" } }, ctx);
+    assert.equal(blocked?.block, true);
+    assert.match(blocked.reason, /blind-tester/);
+  }
+
+  // 2. ready + activePersona: null and stopped do NOT fall back to blind-tester prompt
+  for (const snapshot of [
+    { schemaVersion: 1, readiness: "ready", activePersona: null },
+    { schemaVersion: 1, readiness: "stopped", activePersona: { id: "blind-tester", specDigest: "sha256:abc" } },
+  ]) {
+    const handlers = new Map();
+    router({
+      on: (name, handler) => handlers.set(name, handler),
+      registerCommand() {},
+      events: {
+        emit(channel, payload) {
+          if (channel === "larva:get-runtime-state:v1") payload.reply(snapshot);
+          else if (channel === "larva:resolve-system-prompt:v1") payload.reply({ status: "ok", systemPrompt: blindPrompt });
+        },
+      },
+    });
+    const ctx = { getSystemPrompt: () => blindPrompt, sessionManager: { getBranch: () => [] } };
+    await handlers.get("before_agent_start")({ messageType: "user", prompt: "Check CLI", systemPrompt: blindPrompt }, ctx);
+    assert.equal(await handlers.get("tool_call")({ toolName: "read", input: { path: "src/secret.ts" } }, ctx), undefined);
+  }
+
+  // 3. initializing falls back to prompt and retains cached turn boolean while still initializing,
+  //    but authoritative state transition before tool_call overrides cached blindTesterActive
+  {
+    let runtimeState = { schemaVersion: 1, readiness: "initializing", activePersona: null };
+    const handlers = new Map();
+    router({
+      on: (name, handler) => handlers.set(name, handler),
+      registerCommand() {},
+      events: {
+        emit(channel, payload) {
+          if (channel === "larva:get-runtime-state:v1") payload.reply(runtimeState);
+          else if (channel === "larva:resolve-system-prompt:v1") payload.reply({ status: "ok", systemPrompt: blindPrompt });
+        },
+      },
+    });
+    await handlers.get("before_agent_start")(
+      { messageType: "user", prompt: "Check CLI", systemPrompt: "Plain" },
+      { getSystemPrompt: () => "Plain", sessionManager: { getBranch: () => [] } },
+    );
+    // Still initializing without getSystemPrompt -> cached turn boolean blocks
+    assert.equal((await handlers.get("tool_call")({ toolName: "read", input: { path: "src/secret.ts" } }, {}))?.block, true);
+
+    // Transitions to ready with a different persona -> authoritative state overrides cached blindTesterActive
+    runtimeState = { schemaVersion: 1, readiness: "ready", activePersona: { id: "executor", specDigest: "sha256:def" } };
+    assert.equal(await handlers.get("tool_call")({ toolName: "read", input: { path: "src/secret.ts" } }, {}), undefined);
+
+    // Transitions to stopped -> authoritative null overrides cached blindTesterActive
+    runtimeState = { schemaVersion: 1, readiness: "stopped", activePersona: { id: "blind-tester", specDigest: "sha256:abc" } };
+    assert.equal(await handlers.get("tool_call")({ toolName: "read", input: { path: "src/secret.ts" } }, {}), undefined);
+
+    // Transitions to ready with blind-tester -> blocks even if before_agent_start was non-blind
+    runtimeState = { schemaVersion: 1, readiness: "ready", activePersona: { id: "blind-tester", specDigest: "sha256:abc" } };
+    assert.equal((await handlers.get("tool_call")({ toolName: "read", input: { path: "src/secret.ts" } }, {}))?.block, true);
+  }
 });

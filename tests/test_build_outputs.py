@@ -49,6 +49,7 @@ def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_
     assert settings["packages"] == [
         "npm:pi-larva@^0.8.12", "npm:pi-nunc@^0.5.2",
     ]
+    assert "larva" not in settings
     assert _json(output / "models.json") == _json(root / "pi/profile/models.base.json")
     mcp = _json(output / "mcp.json")["mcpServers"]
     assert set(mcp) == {"vectl"}
@@ -62,7 +63,7 @@ def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_
     assert not pi_dir.exists()
 
 
-def test_overlay_build_renders_merged_profile_and_generated_policies(isolated_harness):
+def test_overlay_build_renders_merged_profile_and_larva_configs(isolated_harness):
     root, home, pi_dir, env = isolated_harness
     overlay = home / "custom-overlay"
     _put(overlay / "pi/settings.overlay.json", {"theme": "example", "packages": ["~/local-extension"]})
@@ -73,7 +74,9 @@ def test_overlay_build_renders_merged_profile_and_generated_policies(isolated_ha
                     "env": {"TOKEN": "${FIXTURE_TOKEN}"}, "directTools": ["sample_read"]},
     }})
     (overlay / "AGENTS.local.md").write_text("\nLocal guidance.\n")
-    (overlay / "agents.overlay.yaml").write_text("agents: {general: {thinking: low}}\n")
+    _put(overlay / "pi/larva/config.overlay.json", {"switch_mode": "auto"})
+    for retired in ("compaction", "subagent-runtime", "tool-policy", "thinking-policy"):
+        _put(root / ".build/pi/larva" / f"{retired}.json", {})
     output = _build(root, {**env, "FIXTURE_TOKEN": "fixture-secret"}, "--overlay", str(overlay))
     assert (output / "AGENTS.md").read_text() == (root / "pi/AGENTS.md").read_text().rstrip() + "\n\nLocal guidance.\n"
     settings = _json(output / "settings.base.merged.json")
@@ -92,9 +95,10 @@ def test_overlay_build_renders_merged_profile_and_generated_policies(isolated_ha
     }
     assert not (output / "gateway.yaml").exists()
     larva = output / "larva"
-    assert _json(larva / "thinking-policy.json")["personas"]["general"] == "low"
-    denied = _json(larva / "tool-policy.json")["personas"]["vectl-planner"]["deny"]
-    assert {"mcp__vectl__vectl_claim", "mcp__invar__invar_doc_replace"} <= set(denied)
+    assert {p.name for p in larva.glob("*.json")} == {
+        "config.json", "model-map.json", "model-map.codex.json", "model-map.openrouter.json",
+    }
+    assert _json(larva / "config.json")["switch_mode"] == "auto"
     assert _json(larva / "model-map.codex.json") == _json(root / "pi/larva/model-map.json")
     openrouter_rules = _json(larva / "model-map.openrouter.json")["prefix_rules"]
     assert {r["from_prefix"] for r in openrouter_rules} >= {"openrouter/", "google-vertex/", "openai/"}
@@ -104,12 +108,12 @@ def test_overlay_build_renders_merged_profile_and_generated_policies(isolated_ha
 def test_larva_overlay_unions_extension_sources_and_prefix_rules(isolated_harness):
     root, home, _, env = isolated_harness
     overlay = home / "larva-union-overlay"
-    _put(overlay / "pi/larva/subagent-runtime.overlay.json", {
-        "extension_sources": ["pi-agent:extensions/custom-probe"],
+    _put(overlay / "pi/larva/config.overlay.json", {
+        "subagent": {"extension_sources": ["pi-agent:extensions/custom-probe"]},
     })
     output = _build(root, env, "--overlay", str(overlay))
-    sub_rt = _json(output / "larva/subagent-runtime.json")
-    base_sources = _json(root / "pi/larva/subagent-runtime.json")["extension_sources"]
+    sub_rt = _json(output / "larva/config.json")["subagent"]
+    base_sources = _json(root / "pi/larva/config.json")["subagent"]["extension_sources"]
     assert sub_rt["extension_sources"] == [*base_sources, "pi-agent:extensions/custom-probe"]
 
 

@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -20,7 +21,8 @@ def isolated_harness(tmp_path: Path) -> tuple[Path, Path, Path, dict]:
     home.mkdir()
     pi = home / "alternate-pi"
     return root, home, pi, {"PATH": os.environ["PATH"], "HOME": str(home), "PI_OFFLINE": "1",
-                            "PI_CODING_AGENT_DIR": str(pi), "PYTHONDONTWRITEBYTECODE": "1"}
+                            "PI_CODING_AGENT_DIR": str(pi), "LARVA_HOME": str(home / ".larva"),
+                            "PYTHONDONTWRITEBYTECODE": "1"}
 
 
 def _pi_package() -> Path | None:
@@ -61,7 +63,7 @@ def run_node_harness(node, native_pi, tmp_path):
         result = subprocess.run(
             [node, "--test", str(ROOT / "tests/harnesses" / name)], cwd=tmp_path,
             env={**os.environ, "HOME": str(home), "PI_CODING_AGENT_DIR": str(home / ".pi/agent"),
-                 "PI_PACKAGE_ROOT": str(native_pi), "PI_OFFLINE": "1"},
+                 "LARVA_HOME": str(home / ".larva"), "PI_PACKAGE_ROOT": str(native_pi), "PI_OFFLINE": "1"},
             text=True, capture_output=True, timeout=30,
         )
         assert result.returncode == 0, result.stdout + result.stderr
@@ -82,20 +84,21 @@ def installed_npm_package():
 
 
 @pytest.fixture(scope="session")
-def larva_extension(installed_npm_package, tmp_path_factory, request) -> Path:
-    if package := installed_npm_package("pi-larva", "larva.ts"):
-        if "node_modules" not in package.parts:
-            return package / "larva.ts"
-        # Node cannot strip TypeScript under node_modules. Keep the real Pi SDK peer visible.
-        staged = tmp_path_factory.mktemp("pi-larva-ext") / "pi-larva"
-        shutil.copytree(package, staged)
-        peer = staged / "node_modules/@earendil-works/pi-tui"
-        if not peer.exists():
-            peer.parent.mkdir(parents=True, exist_ok=True)
-            peer.symlink_to(request.getfixturevalue("native_pi").with_name("pi-tui"), target_is_directory=True)
-        return staged / "larva.ts"
+def larva_extension(installed_npm_package) -> Path:
+    entry = "dist/pi-extension.js"
     if override := os.environ.get("LARVA_PI_EXTENSION"):
         path = Path(override).resolve()
-        if path.is_file():
-            return path
-    pytest.skip("Install npm:pi-larva or set LARVA_PI_EXTENSION to run the real Larva checks")
+        assert path.is_file(), f"Missing LARVA_PI_EXTENSION: {path}"
+        return path
+    package = installed_npm_package("pi-larva", entry)
+    for root in (package, Path.home() / "Projects/larva"):
+        if root and (root / entry).is_file() and json.loads((root / "package.json").read_text())["version"].startswith("0.9."):
+            return root / entry
+    pytest.skip("Install npm:pi-larva@^0.9.0 or set LARVA_PI_EXTENSION to its built extension")
+
+
+@pytest.fixture(scope="session")
+def larva_cli(larva_extension) -> Path:
+    path = Path(os.environ.get("LARVA_CLI") or larva_extension.with_name("cli.mjs")).resolve()
+    assert path.is_file(), f"Missing Larva CLI: {path}"
+    return path

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -88,13 +91,26 @@ def test_baseline_six_slots_and_active_personas() -> None:
     for ident, persona in config.active.items():
         entry = agents[ident]
         slot = entry if isinstance(entry, str) else entry.get("model", "default")
+        assert set(persona.spec) == {
+            "id",
+            "description",
+            "prompt",
+            "model",
+            "thinking",
+            "can_spawn",
+            "tools",
+        }
         assert persona.spec["id"] == ident
-        assert persona.spec["spec_version"] == "0.1.0"
         assert persona.spec["model"] == models[slot]
+        assert persona.spec["thinking"] == config.thinking["personas"][ident]
         assert persona.spec["prompt"]
         assert persona.spec["description"]
         assert isinstance(persona.spec["can_spawn"], bool)
-        assert set(persona.spec["capabilities"]) == {"filesystem", "shell"}
+        runtime_policy = config.tools["personas"][ident]
+        assert persona.spec["tools"] == {
+            "allow": sorted(runtime_policy.get("allow", [])),
+            "deny": sorted(runtime_policy.get("deny", [])),
+        }
 
     for ident in (
         "structural-auditor",
@@ -322,64 +338,28 @@ def test_malformed_tool_policy_fails_closed(bad_policy: dict) -> None:
         module._tool_policy(bad_policy, "test")
 
 
-def test_scoped_prune_deletes_only_retired_and_keeps_third_party(tmp_path: Path) -> None:
-    repo = _write_fixture_repo(
-        tmp_path / "repo",
-        agents_yaml=(
-            "thinking: medium\n"
-            "agents:\n"
-            "  example: fast\n"
-            "externally_managed_personas:\n"
-            "  turing:\n"
-            "    spec_owner: external\n"
-            "    thinking: low\n"
-            "    tool_policy:\n"
-            "      allow: [read]\n"
-        ),
-    )
-    config = module.load_configuration(repo, None)
-    spec = config.active["example"].spec
-
-    calls: list[tuple[str, ...]] = []
-    registered = {
-        "example": dict(spec),
-        "python-engineer": {"id": "python-engineer"},
-        "turing": {"id": "turing"},
-        "third-party-persona": {"id": "third-party-persona"},
-    }
-    variants = {"example": ("default", ["default"])}
-
-    class FakeRegistry(module.Registry):
-        def request(self, *args: str):
-            calls.append(args)
-            if args == ("export", "--all"):
-                return list(registered.values())
-            if args == ("list",):
-                return [{"id": k} for k in registered]
-            if args[:2] == ("variant", "list"):
-                active, names = variants[args[2]]
-                return {"active": active, "variants": names}
-            if args[0] == "register":
-                return {"id": "example"}
-            if args[:2] == ("variant", "activate"):
-                return {"active": args[3]}
-            if args[0] == "delete":
-                registered.pop(args[1], None)
-                return {"deleted": args[1]}
-            raise AssertionError(args)
-
-    registry = FakeRegistry(["larva"])
-    registry.sync(config, prune=True)
-
-    assert "python-engineer" not in registered
-    assert "turing" in registered
-    assert "third-party-persona" in registered
-    assert ("delete", "python-engineer") in calls
-    assert ("delete", "third-party-persona") not in calls
-    assert ("delete", "turing") not in calls
+@pytest.fixture
+def isolated_larva_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, larva_cli: Path, node: str
+) -> dict[str, Path]:
+    home = tmp_path / "home"
+    larva_home = tmp_path / "larva-home"
+    pi_dir = tmp_path / "pi-agent"
+    home.mkdir()
+    larva_home.mkdir()
+    pi_dir.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("LARVA_HOME", str(larva_home))
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(pi_dir))
+    monkeypatch.setenv("LARVA_CLI_ARGV_JSON", json.dumps([node, str(larva_cli)]))
+    monkeypatch.delenv("HARNESS_HOST_ID", raising=False)
+    monkeypatch.delenv("HARNESS_OVERLAY_DIR", raising=False)
+    return {"home": home, "larva_home": larva_home, "pi_dir": pi_dir}
 
 
-def test_register_and_activate_happen_before_inactive_variant_prune(tmp_path: Path) -> None:
+def test_real_cli_put_get_list_and_variant_markdown_selection(
+    tmp_path: Path, isolated_larva_env: dict[str, Path]
+) -> None:
     repo = _write_fixture_repo(
         tmp_path / "repo",
         agents_yaml=(
@@ -387,126 +367,186 @@ def test_register_and_activate_happen_before_inactive_variant_prune(tmp_path: Pa
             "agents:\n"
             "  example:\n"
             "    model: fast\n"
-            "    variant: next\n"
+            "    variant: strict\n"
+            "    thinking: high\n"
         ),
         personas={
-            "example.next.md": (
+            "example.strict.md": (
                 "---\n"
-                "description: Updated description.\n"
+                "description: Strict variant description.\n"
+                "can_spawn: false\n"
+                "tools:\n"
+                "  allow: [read, grep]\n"
+                "---\n"
+                "Strict variant prompt.\n"
+            ),
+            "example.alt.md": (
+                "---\n"
+                "description: Alt variant description.\n"
                 "can_spawn: true\n"
                 "tools:\n"
-                "  allow: [read, write]\n"
+                "  deny: [write, vectl_vectl_mutate]\n"
                 "---\n"
-                "Next prompt.\n"
-            )
+                "Alt variant prompt.\n"
+            ),
         },
     )
-    config = module.load_configuration(repo, None)
-    spec = config.active["example"].spec
+    larva_home = isolated_larva_env["larva_home"]
+    ledger = module.managed_personas_path()
+    assert ledger == larva_home / ".managed-personas.json"
 
-    events: list[tuple[str, ...]] = []
-    state = {
-        "active": "legacy",
-        "variants": ["legacy", "older"],
-        "exported": {
-            "id": "example",
-            "prompt": "Old prompt.",
-            "description": "Old description.",
-            "model": "provider/fast",
-            "spec_version": "0.1.0",
-            "capabilities": {"filesystem": "read_only", "shell": "none"},
-            "can_spawn": False,
-        },
+    config_strict = module.load_configuration(repo, None)
+    registry = module.Registry(module._larva_command(), managed_state_path=ledger)
+    registry.sync(config_strict, prune=True)
+    registry.check(config_strict)
+
+    fetched = registry.request("persona", "get", "example")
+    assert {k: fetched[k] for k in config_strict.active["example"].spec} == config_strict.active["example"].spec
+    assert fetched["spec_digest"].startswith("sha256:")
+    assert fetched["prompt"] == "Strict variant prompt."
+    assert fetched["thinking"] == "high"
+    assert fetched["tools"] == {
+        "allow": ["codemode", "grep", "nunc_memory_patch", "nunc_memory_read", "read", "tool_search"],
+        "deny": [],
     }
+    assert (larva_home / "personas/example.json").is_file()
+    assert json.loads(ledger.read_text())["personas"] == ["example"]
 
-    class FakeRegistry(module.Registry):
-        def request(self, *args: str):
-            if args[0] == "register":
-                events.append(("register", args[2], args[3]))
-                if args[3] not in state["variants"]:
-                    state["variants"].append(args[3])
-                state["exported"] = dict(spec)
-                return {"id": "example"}
-            events.append(args)
-            if args == ("export", "--all"):
-                return [state["exported"]]
-            if args[0] == "update":
-                return {"id": args[1]}
-            if args[:2] == ("variant", "activate"):
-                state["active"] = args[3]
-                return {"active": args[3]}
-            if args[:2] == ("variant", "list"):
-                return {"active": state["active"], "variants": list(state["variants"])}
-            if args[:2] == ("variant", "delete"):
-                state["variants"].remove(args[3])
-                return {"deleted": args[3]}
-            if args == ("list",):
-                return [{"id": "example"}]
-            raise AssertionError(args)
+    # Switching variant in agents.yaml causes check() to detect drift until synced.
+    (repo / "agents.yaml").write_text(
+        "thinking: medium\n"
+        "agents:\n"
+        "  example:\n"
+        "    model: fast\n"
+        "    variant: alt\n"
+        "    thinking: low\n"
+    )
+    config_alt = module.load_configuration(repo, None)
+    with pytest.raises(RuntimeError, match="Larva registry drift"):
+        registry.check(config_alt)
 
-    registry = FakeRegistry(["larva"])
+    registry.sync(config_alt, prune=True)
+    registry.check(config_alt)
+    fetched_alt = registry.request("persona", "get", "example")
+    assert {k: fetched_alt[k] for k in config_alt.active["example"].spec} == config_alt.active["example"].spec
+    assert fetched_alt["spec_digest"].startswith("sha256:")
+    assert fetched_alt["prompt"] == "Alt variant prompt."
+    assert fetched_alt["can_spawn"] is True
+    assert fetched_alt["thinking"] == "low"
+    assert "mcp__vectl__vectl_mutate" in fetched_alt["tools"]["deny"]
+
+
+def test_real_cli_scoped_prune_retains_external_and_third_party(
+    tmp_path: Path, isolated_larva_env: dict[str, Path]
+) -> None:
+    repo = _write_fixture_repo(
+        tmp_path / "repo",
+        agents_yaml=(
+            "thinking: medium\n"
+            "agents:\n"
+            "  example: fast\n"
+            "  extra: coder\n"
+            "externally_managed_personas:\n"
+            "  turing:\n"
+            "    spec_owner: external\n"
+            "    thinking: low\n"
+            "    tool_policy:\n"
+            "      allow: [read]\n"
+        ),
+        personas={
+            "example.md": (
+                "---\ndescription: Example.\ncan_spawn: false\ntools:\n  allow: [read]\n---\nExample.\n"
+            ),
+            "extra.md": (
+                "---\ndescription: Extra.\ncan_spawn: false\ntools:\n  allow: [read]\n---\nExtra.\n"
+            ),
+        },
+    )
+    larva_home = isolated_larva_env["larva_home"]
+    seed_dir = tmp_path / "seed"
+    seed_dir.mkdir()
+    (seed_dir / "python-engineer.md").write_text(
+        "---\ndescription: Retired.\nmodel: provider/fast\ncan_spawn: false\n---\nRetired.\n"
+    )
+    (seed_dir / "turing.md").write_text(
+        "---\ndescription: External.\nmodel: provider/fast\ncan_spawn: false\n---\nExternal.\n"
+    )
+    (seed_dir / "third-party-persona.md").write_text(
+        "---\ndescription: Third party.\nmodel: provider/fast\ncan_spawn: false\n---\nThird party.\n"
+    )
+
+    registry = module.Registry(module._larva_command(), managed_state_path=module.managed_personas_path())
+    registry.request("persona", "put", str(seed_dir))
+
+    config = module.load_configuration(repo, None)
     registry.sync(config, prune=True)
 
-    register_idx = next(i for i, e in enumerate(events) if e[0] == "register")
-    activate_idx = events.index(("variant", "activate", "example", "next"))
-    delete_indices = [i for i, e in enumerate(events) if e[:2] == ("variant", "delete")]
-    assert register_idx < activate_idx
-    assert all(activate_idx < idx for idx in delete_indices)
-    assert state["active"] == "next"
-    assert state["variants"] == ["next"]
-    assert any(e[0] == "update" and "--set" in e for e in events[:register_idx])
+    installed_ids = set(registry.indexed("persona", "list"))
+    assert "python-engineer" not in installed_ids
+    assert {"example", "extra", "turing", "third-party-persona"} <= installed_ids
+    assert json.loads((larva_home / ".managed-personas.json").read_text())["personas"] == [
+        "example",
+        "extra",
+    ]
+
+    # Removing a managed persona from agents.yaml prunes it via prior-managed ledger on --prune,
+    # while non-prune sync retains it in both store and ledger until the next --prune.
+    (repo / "agents.yaml").write_text(
+        "thinking: medium\n"
+        "agents:\n"
+        "  example: fast\n"
+        "externally_managed_personas:\n"
+        "  turing:\n"
+        "    spec_owner: external\n"
+        "    thinking: low\n"
+        "    tool_policy:\n"
+        "      allow: [read]\n"
+    )
+    reduced = module.load_configuration(repo, None)
+    registry.sync(reduced, prune=False)
+    assert "extra" in registry.indexed("persona", "list")
+    with pytest.raises(RuntimeError, match="retired persona: extra"):
+        registry.check(reduced)
+
+    registry.sync(reduced, prune=True)
+    final_ids = set(registry.indexed("persona", "list"))
+    assert "extra" not in final_ids
+    assert {"example", "turing", "third-party-persona"} <= final_ids
+    assert json.loads((larva_home / ".managed-personas.json").read_text())["personas"] == ["example"]
 
 
-def test_failed_activation_aborts_before_variant_delete(tmp_path: Path) -> None:
+def test_real_cli_check_detects_spec_drift_missing_and_retired(
+    tmp_path: Path, isolated_larva_env: dict[str, Path]
+) -> None:
     repo = _write_fixture_repo(tmp_path / "repo")
     config = module.load_configuration(repo, None)
-    deleted: list[str] = []
+    registry = module.Registry(module._larva_command(), managed_state_path=module.managed_personas_path())
+    registry.sync(config, prune=True)
 
-    class FakeRegistry(module.Registry):
-        def request(self, *args: str):
-            if args == ("export", "--all"):
-                return []
-            if args[0] == "register":
-                return {"id": "example"}
-            if args[:2] == ("variant", "activate"):
-                return {"active": "stale"}
-            if args[:2] == ("variant", "list"):
-                return {"active": "stale", "variants": ["stale", "default"]}
-            if args[:2] == ("variant", "delete"):
-                deleted.append(args[3])
-                return {}
-            raise AssertionError(args)
+    # Mutate installed persona directly via real CLI to create model drift.
+    drifted = tmp_path / "example.json"
+    stale_spec = dict(config.active["example"].spec)
+    stale_spec["model"] = "provider/stale"
+    drifted.write_text(json.dumps(stale_spec))
+    registry.request("persona", "put", str(drifted))
 
-    with pytest.raises(RuntimeError, match="did not activate"):
-        FakeRegistry(["larva"]).sync(config, prune=True)
-    assert deleted == []
-
-
-def test_registry_check_detects_spec_drift_inactive_variants_and_retired_ids(tmp_path: Path) -> None:
-    config = module.load_configuration(_write_fixture_repo(tmp_path / "repo"), None)
-    desired = config.active["example"].spec
-    specs = {"example": desired.copy(), "third-party": {"id": "third-party"}}
-    variants = ["default"]
-
-    class FakeRegistry(module.Registry):
-        def request(self, *args: str):
-            if args == ("list",):
-                return [{"id": ident} for ident in specs]
-            if args == ("export", "--all"):
-                return list(specs.values())
-            if args == ("variant", "list", "example"):
-                return {"active": "default", "variants": variants}
-            raise AssertionError(args)
-
-    registry = FakeRegistry(["larva"])
-    registry.check(config)
-    specs["python-engineer"] = {"id": "python-engineer"}
-    specs["example"]["model"] = "provider/stale"
-    variants.append("inactive")
-    with pytest.raises(RuntimeError) as error:
+    with pytest.raises(RuntimeError) as drift_err:
         registry.check(config)
-    assert set(str(error.value).splitlines()[1:]) == {
-        "retired persona: python-engineer", "example: model differs", "example: registry variants differ",
+    assert set(str(drift_err.value).splitlines()[1:]) == {"example: model differs"}
+
+    # Remove active persona and inject retired persona.
+    registry.request("persona", "rm", "example")
+    retired_file = tmp_path / "python-engineer.md"
+    retired_file.write_text(
+        "---\ndescription: Retired.\nmodel: provider/fast\ncan_spawn: false\n---\nRetired.\n"
+    )
+    registry.request("persona", "put", str(retired_file))
+
+    with pytest.raises(RuntimeError) as missing_err:
+        registry.check(config)
+    assert set(str(missing_err.value).splitlines()[1:]) == {
+        "retired persona: python-engineer",
+        "missing persona: example",
     }
 
 
@@ -522,6 +562,13 @@ def test_larva_command_resolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     fake_home = tmp_path / "home"
     local_bin = fake_home / ".local" / "bin" / "larva"
     local_bin.parent.mkdir(parents=True)
+    pi_dir = tmp_path / "agent"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(pi_dir))
+    bundled_cli = pi_dir / "npm/node_modules/pi-larva/dist/cli.mjs"
+    bundled_cli.parent.mkdir(parents=True)
+    bundled_cli.touch()
+    assert module._larva_command() == ["node", str(bundled_cli)]
+    bundled_cli.unlink()
     local_bin.write_text("#!/bin/sh\nexit 0\n")
     local_bin.chmod(0o755)
     monkeypatch.setattr(module.Path, "home", lambda: fake_home)
@@ -529,7 +576,8 @@ def test_larva_command_resolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
     local_bin.unlink()
     monkeypatch.setattr(module.shutil, "which", lambda _name: None)
-    assert module._larva_command() == ["uvx", "--from", "larva>=0.8.12", "larva"]
+    with pytest.raises(RuntimeError, match="Larva CLI executable not found"):
+        module._larva_command()
 
 
 def test_scalar_entries_normalize_before_overlay_merge_and_admit_direct_model_id(
@@ -592,7 +640,7 @@ def test_mcp_only_allowlist_omits_codemode_and_sets_none_capabilities() -> None:
 
 
 def test_overlay_persona_host_gating_and_symmetric_pruning(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, isolated_larva_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = _write_fixture_repo(tmp_path / "repo")
     overlay = tmp_path / "overlay"
@@ -619,7 +667,12 @@ def test_overlay_persona_host_gating_and_symmetric_pruning(
     cfg_a = module.load_configuration(repo, overlay, host_id="workstation-a")
     assert set(cfg_a.active) == {"example", "liaison"}
     assert cfg_a.excluded == frozenset()
-    assert cfg_a.active["liaison"].spec["capabilities"] == {"filesystem": "none", "shell": "none"}
+    assert cfg_a.active["liaison"].spec["tools"]["allow"] == [
+        "mcp__demo__lookup",
+        "nunc_memory_patch",
+        "nunc_memory_read",
+        "tool_search",
+    ]
     assert "codemode" not in cfg_a.tools["personas"]["liaison"]["allow"]
 
     cfg_b = module.load_configuration(repo, overlay, host_id="workstation-b")
@@ -632,43 +685,28 @@ def test_overlay_persona_host_gating_and_symmetric_pruning(
     assert cfg_none.excluded == frozenset({"liaison"})
 
     # Cold-start --check and --prune catch host-excluded persona even before managed ledger exists
-    ledger = tmp_path / "larva/.managed-personas.json"
-    registered = {
-        "example": dict(cfg_b.active["example"].spec),
-        "liaison": dict(cfg_a.active["liaison"].spec),
-        "third-party": {"id": "third-party"},
-    }
-    variants = {"example": ("default", ["default"]), "liaison": ("default", ["default"])}
+    ledger = module.managed_personas_path(isolated_larva_env["larva_home"])
+    reg = module.Registry(module._larva_command(), managed_state_path=ledger)
 
-    class FakeRegistry(module.Registry):
-        def request(self, *args: str):
-            if args == ("list",):
-                return [{"id": k} for k in registered]
-            if args == ("export", "--all"):
-                return list(registered.values())
-            if args[:2] == ("variant", "list"):
-                active, names = variants[args[2]]
-                return {"active": active, "variants": names}
-            if args[0] == "register":
-                return {"id": "ok"}
-            if args[:2] == ("variant", "activate"):
-                return {"active": args[3]}
-            if args[0] == "delete":
-                registered.pop(args[1], None)
-                return {"deleted": args[1]}
-            raise AssertionError(args)
+    # Seed liaison and a third-party persona in the real store before any ledger exists.
+    seed_dir = tmp_path / "seed"
+    seed_dir.mkdir()
+    (seed_dir / "liaison.json").write_bytes(module.json_bytes(cfg_a.active["liaison"].spec))
+    (seed_dir / "third-party.md").write_text(
+        "---\ndescription: Third party.\nmodel: provider/fast\ncan_spawn: false\n---\nThird party.\n"
+    )
+    reg.request("persona", "put", str(seed_dir))
 
-    reg = FakeRegistry(["larva"], managed_state_path=ledger)
     with pytest.raises(RuntimeError, match="retired persona: liaison"):
         reg.check(cfg_b)
 
     reg.sync(cfg_b, prune=True)
-    assert "liaison" not in registered
-    assert "third-party" in registered
+    installed = set(reg.indexed("persona", "list"))
+    assert "liaison" not in installed
+    assert "third-party" in installed
     assert json.loads(ledger.read_text())["personas"] == ["example"]
 
     # Syncing with overlay active records liaison in ledger; removing overlay later prunes liaison cleanly
-    registered["liaison"] = dict(cfg_a.active["liaison"].spec)
     reg.sync(cfg_a, prune=True)
     assert json.loads(ledger.read_text())["personas"] == ["example", "liaison"]
 
@@ -677,14 +715,13 @@ def test_overlay_persona_host_gating_and_symmetric_pruning(
     with pytest.raises(RuntimeError, match="retired persona: liaison"):
         reg.check(cfg_core)
     reg.sync(cfg_core, prune=True)
-    assert "liaison" not in registered
-    assert "third-party" in registered
+    installed_after = set(reg.indexed("persona", "list"))
+    assert "liaison" not in installed_after
+    assert "third-party" in installed_after
     assert json.loads(ledger.read_text())["personas"] == ["example"]
 
     # resolve_host_id precedence and fail-closed validation
-    pi_dir = tmp_path / "pi"
-    pi_dir.mkdir()
-    monkeypatch.delenv("HARNESS_HOST_ID", raising=False)
+    pi_dir = isolated_larva_env["pi_dir"]
     assert module.resolve_host_id(pi_dir) is None
     (pi_dir / ".host-id").write_text("workstation-a\n")
     assert module.resolve_host_id(pi_dir) == "workstation-a"
@@ -693,6 +730,55 @@ def test_overlay_persona_host_gating_and_symmetric_pruning(
     monkeypatch.setenv("HARNESS_HOST_ID", "bad host id!")
     with pytest.raises(ValueError, match="Invalid HARNESS_HOST_ID"):
         module.resolve_host_id(pi_dir)
+
+
+def test_real_cli_entrypoint_isolated_end_to_end(
+    tmp_path: Path, isolated_larva_env: dict[str, Path]
+) -> None:
+    larva_home = isolated_larva_env["larva_home"]
+    env = os.environ.copy()
+    env["HOME"] = str(isolated_larva_env["home"])
+    env["LARVA_HOME"] = str(larva_home)
+    env["PI_CODING_AGENT_DIR"] = str(isolated_larva_env["pi_dir"])
+
+    sync = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/sync_larva.py"), "--no-overlay", "--prune"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert sync.returncode == 0, sync.stderr
+    assert "Larva registry:" in sync.stdout
+    assert (larva_home / ".managed-personas.json").is_file()
+    assert (larva_home / "personas/executor.json").is_file()
+
+    check = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/sync_larva.py"), "--no-overlay", "--check"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert check.returncode == 0, check.stderr
+
+    policies_dir = tmp_path / "policies"
+    write_pol = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/sync_larva.py"), "--no-overlay", "--write-policies", str(policies_dir)],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert write_pol.returncode == 0, write_pol.stderr
+    check_pol = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/sync_larva.py"), "--no-overlay", "--check-policies", str(policies_dir)],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert check_pol.returncode == 0, check_pol.stderr
 
 
 @pytest.mark.parametrize(
@@ -716,4 +802,81 @@ def test_malformed_hosts_filter_fails_closed(tmp_path: Path, hosts_yaml: str) ->
     )
     with pytest.raises(ValueError, match="Invalid hosts filter"):
         module.load_configuration(repo, None)
+
+
+@pytest.mark.parametrize(
+    "bad_larva_home",
+    [
+        "relative/larva",
+        "./larva",
+        "/tmp/a/../b",
+        "/tmp//larva",
+        "//tmp/larva",
+    ],
+)
+def test_resolve_larva_home_rejects_relative_and_non_normalized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_larva_home: str
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("LARVA_HOME", bad_larva_home)
+    with pytest.raises(ValueError, match="LARVA_HOME"):
+        module.resolve_larva_home(home)
+
+
+def test_resolve_larva_home_defaults_and_accepts_normalized_absolute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.delenv("LARVA_HOME", raising=False)
+    assert module.resolve_larva_home(home) == home / ".larva"
+    monkeypatch.setenv("LARVA_HOME", "")
+    assert module.resolve_larva_home(home) == home / ".larva"
+    custom = (tmp_path / "custom-larva").resolve()
+    monkeypatch.setenv("LARVA_HOME", str(custom))
+    assert module.resolve_larva_home(home) == custom
+    monkeypatch.setenv("LARVA_HOME", str(custom) + os.sep)
+    assert module.resolve_larva_home(home) == custom
+
+
+def test_externally_managed_persona_without_policy_overrides_not_mutated_by_prune(
+    tmp_path: Path, isolated_larva_env: dict[str, Path]
+) -> None:
+    repo = _write_fixture_repo(
+        tmp_path / "repo",
+        agents_yaml=(
+            "thinking: medium\n"
+            "agents:\n"
+            "  example: fast\n"
+            "externally_managed_personas:\n"
+            "  owner-only-ext:\n"
+            "    spec_owner: external-plugin\n"
+        ),
+    )
+    config = module.load_configuration(repo, None)
+    assert config.external == frozenset({"owner-only-ext"})
+    assert "owner-only-ext" not in config.active
+    assert "owner-only-ext" not in config.thinking["personas"]
+    assert "owner-only-ext" not in config.tools["personas"]
+
+    larva_home = isolated_larva_env["larva_home"]
+    ext_source = tmp_path / "owner-only-ext.md"
+    ext_bytes = (
+        "---\n"
+        "description: Externally owned.\n"
+        "model: provider/external\n"
+        "can_spawn: false\n"
+        "---\n"
+        "Owned outside agent-harness.\n"
+    ).encode("utf-8")
+    ext_source.write_bytes(ext_bytes)
+
+    registry = module.Registry(module._larva_command(), managed_state_path=module.managed_personas_path())
+    registry.request("persona", "put", str(ext_source))
+    installed_ext = larva_home / "personas" / "owner-only-ext.md"
+    assert installed_ext.read_bytes() == ext_bytes
+
+    registry.sync(config, prune=True)
+    registry.check(config)
+    assert installed_ext.read_bytes() == ext_bytes
+    assert not (larva_home / "personas" / "owner-only-ext.json").exists()
 

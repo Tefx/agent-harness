@@ -9,13 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from scripts.build import ADAPTER, ENV_REF, npm_package_needs_update, read_json, render
+from scripts.build import ADAPTER, ENV_REF, npm_package_needs_update, read_json, render, resolve_larva_home
 from scripts.sync_larva import resolve_overlay
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME = Path.home()
 PI_DIR = Path(os.path.abspath(os.environ.get("PI_CODING_AGENT_DIR") or HOME / ".pi/agent"))
-LARVA_DIR = HOME / ".pi/larva"
+LARVA_DIR = resolve_larva_home(HOME)
 REX_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "rex"
 
 
@@ -90,8 +90,7 @@ def test_installed_settings_and_npm_minimums(expected: Path) -> None:
 
 
 def test_installed_larva_artifacts(expected: Path) -> None:
-    for config in ("compaction", "subagent-runtime", "model-map", "model-map.codex", "model-map.openrouter",
-                   "thinking-policy", "tool-policy"):
+    for config in ("config", "model-map", "model-map.codex", "model-map.openrouter"):
         name = f"{config}.json"
         assert _regular(LARVA_DIR / name).read_bytes() == (expected / "larva" / name).read_bytes(), name
 

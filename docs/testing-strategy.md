@@ -5,13 +5,13 @@ This repository tests durable behavior at its public and safety boundaries. Test
 ## What Must Be Tested
 
 1. **Build and overlay resolution**
-   - `python3 scripts/build.py [--overlay DIR|--no-overlay]` generates valid native Pi JSON, merged profile artifacts, and policy outputs;
+   - `python3 scripts/build.py [--overlay DIR|--no-overlay]` generates valid native Pi JSON, merged profile artifacts, and Larva runtime configuration;
    - `--no-overlay` builds cleanly from public static assets alone without requiring `private/`;
    - `--overlay DIR` merges overlay overrides deterministically without mutating public sources.
 2. **Larva synchronization & policy generation**
    - `scripts/sync_larva.py` parses selected persona frontmatter, rejects invalid tools/models/variants, and preserves bodies;
-   - `--write-policies DIR` and `--check-policies DIR` produce and verify deterministic `thinking-policy.json` and `tool-policy.json` outputs;
-   - active registry specs synchronize cleanly while preserving externally managed personas.
+   - Larva 0.9 integration tests use the built CLI and Pi extension, with an isolated `LARVA_HOME` and `PI_CODING_AGENT_DIR`;
+   - active definitions synchronize through `larva persona put` while preserving externally managed personas.
 3. **Installation and managed files**
    - `install.sh [--overlay DIR|--no-overlay]` runs source checks before destination mutation;
    - managed links/copies point to durable canonical sources;

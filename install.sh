@@ -62,8 +62,4 @@ if [[ -f "$dotenv" ]]; then
 fi
 
 "${build[@]}" "${selector[@]}" ${verbose[@]+"${verbose[@]}"} --install
-if [[ "${PI_OFFLINE:-}" != 1 ]] && ! [[ -f "$HOME/.local/bin/larva" && -x "$HOME/.local/bin/larva" ]] \
-    && ! command -v larva >/dev/null && command -v uv >/dev/null; then
-    uv tool install --upgrade "larva>=0.8.12"
-fi
 "$python" "$root/scripts/sync_larva.py" "${selector[@]}" --prune

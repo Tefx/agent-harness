@@ -82,20 +82,20 @@ Prompt instructions should never be used to simulate an access-control list or a
 | Component | Enforced Invariant |
 |---|---|
 | `vectl_plan_mutation_admission.py` | Invoked by Vectl before any plan write commits. Rejects modifications to `done`, `completed`, `skipped`, or `rejected` steps/phases, blocks assignments to retired role IDs, rejects concurrent unordered writable steps declaring overlapping production files in `allowed_paths`, and enforces a position-independent post-gate repair safety fuse against runaway remediation loops. |
-| `sync_larva.py` (`tool-policy.json`) | Compiles frontmatter `tools` declarations into Larva runtime policies so read-only auditors, architects, and planners do not hold file-mutation tools. |
+| `sync_larva.py` (persona definitions) | Compiles frontmatter `tools` declarations into Larva runtime policies so read-only auditors, architects, and planners do not hold file-mutation tools. |
 | `required-skill-router` | Intercepts tasks carrying `[REQUIRES_SKILL: ...]` or `required_skills` metadata to block mutating calls until the required `SKILL.md` is read, and mechanically enforces `blind-tester`'s ($\Gamma_5$) black-box information barrier against reading internal implementation sources. |
-| `provider-resilience` | Normalizes cross-model reasoning signatures on context switches, strips streamed role-boundary artifacts before persistence, retries transient empty/malformed stream stops without mutating user-selected reasoning effort, and triggers window-calibrated idle compaction (`260k` on `1M` models, `220k` on `400k` models) on interactive TUI sessions while skipping `larva_subagent` children. |
+| `provider-resilience` | Normalizes cross-model reasoning signatures on context switches, strips streamed role-boundary artifacts before persistence, retries transient empty/malformed stream stops without mutating user-selected reasoning effort, and triggers window-calibrated idle compaction (`260k` on `1M` models, `220k` on `400k` models) on interactive TUI sessions. It skips launched children and defers while Larva is reloading or a child run or its result callback is still in flight. |
 | `review_report_validator.py` | Validates structured `verifier.report.v2` and `gate.report.v2` payloads so phase gates settle on schema-checked, commit-bound evidence. |
 
 ---
 
 ## 4. Context Hygiene & Empirical Evolution
 
-> **Components**: `pi-nunc`, `pi/larva/compaction.json`, `pi/extensions/reminder.ts`, `skills/harness-rsi/`
+> **Components**: `pi-nunc`, `pi/profile/settings.base.json`, `pi/extensions/reminder.ts`, `skills/harness-rsi/`
 
 Context windows degrade long before they hit their nominal token ceiling. The harness treats context attention as a scarce resource:
 
-- **Structured Working Memory (`Nunc`)**: Both parent sessions and subagents load `pi-nunc` (`pi/larva/subagent-runtime.json`). Long-lived constraints and progress live in explicit, revision-checked memory slots while stale tool outputs are compacted deterministically.
+- **Structured Working Memory (`Nunc`)**: Both parent sessions and subagents load `pi-nunc` (`pi/larva/config.json`). Long-lived constraints and progress live in explicit, revision-checked memory slots while stale tool outputs are compacted deterministically.
 - **Clean-Context Subagents**: Heavy exploration, implementation tracks, and adversarial audits run in isolated `larva_subagent` child sessions. Only distilled findings or committed diffs return to the coordinating parent, supervised via push callbacks and horizon-sized dead-man timers (`reminder.ts`) rather than busy-polling. Pending reminders and monotonic `reminder-N` IDs survive `/reload` across extension runtime replacements while cancelling cleanly on exit, `/new`, `/resume`, and `/fork`.
 - **Empirical Self-Improvement (`harness-rsi`)**: Every prompt clause, skill, role, and validator script is treated as a falsifiable hypothesis across both runtime mechanisms ($H_{\text{mech}}$: `pi-larva`, `pi-nunc`, `vectl`, extensions) and semantic guidance ($H_{\text{sem}}$). The protocol calibrates ground-truth benchmarks first (rejecting Goodhart step/line/regex proxies), compares single-cluster `Online` vs `Candidate` arms on the complete installed harness stack (`--session-dir` + `--larva-persona`), locks blind semantic grades before unblinding, replicates decisive splits (`1 -> 3`), and defaults to `NO_CHANGE` when differences fall within sampling variance.
 

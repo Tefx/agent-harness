@@ -21,6 +21,7 @@ const INVAR_WRITE_TOOLS = new Set([
 ]);
 const BLIND_TESTER_SPEC_RE = /<!--\s*larva-spec:\s*blind-tester@/i;
 const LARVA_RESOLVE_SYSTEM_PROMPT_EVENT = "larva:resolve-system-prompt:v1";
+const LARVA_GET_RUNTIME_STATE_EVENT = "larva:get-runtime-state:v1";
 const BLIND_ALLOWED_DOC_EXT_RE = /\.(?:md|mdx|rst|txt|json|yaml|yml|toml|proto|graphql|sql|d\.ts|h|hpp)$/i;
 const SKILL_EXPANSION_PREFIX_RE = /^<skill\s+name="([^"]+)"\s+location="([^"]+)">\r?\n[\s\S]*?\r?\n<\/skill>(?:\r?\n\r?\n([\s\S]*))?$/;
 
@@ -46,6 +47,34 @@ export function resolveEffectiveSystemPrompt(
     return fallback;
   }
   return resolved ?? fallback;
+}
+
+type LarvaRuntimeStateV1 = {
+  readiness?: string;
+  activePersona?: { id?: string } | null;
+};
+
+export function resolveLarvaActivePersonaId(
+  pi: { events?: { emit?: (channel: string, data: unknown) => void } } | undefined,
+): string | null | undefined {
+  const emit = pi?.events?.emit;
+  if (typeof emit !== "function") return undefined;
+  let snapshot: LarvaRuntimeStateV1 | undefined;
+  try {
+    emit(LARVA_GET_RUNTIME_STATE_EVENT, {
+      reply(state: LarvaRuntimeStateV1) {
+        snapshot = state;
+      },
+    });
+  } catch {
+    return undefined;
+  }
+  if (!snapshot || snapshot.readiness === "initializing") return undefined;
+  if (snapshot.readiness === "stopped") return null;
+  if (snapshot.readiness === "ready" || snapshot.readiness === "reloading") {
+    return snapshot.activePersona?.id ?? null;
+  }
+  return undefined;
 }
 
 export function isBlindTesterSystemPrompt(systemPrompt: string): boolean {
@@ -381,8 +410,11 @@ export default function requiredSkillRouter(pi: ExtensionAPI) {
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
-    const effectiveSystemPrompt = resolveEffectiveSystemPrompt(pi, event.systemPrompt);
-    blindTesterActive = isBlindTesterSystemPrompt(effectiveSystemPrompt);
+    const runtimePersonaId = resolveLarvaActivePersonaId(pi);
+    blindTesterActive =
+      runtimePersonaId !== undefined
+        ? runtimePersonaId === "blind-tester"
+        : isBlindTesterSystemPrompt(resolveEffectiveSystemPrompt(pi, event.systemPrompt));
     const isUserTurn =
       ("messageType" in event ? event.messageType === "user" : "prompt" in event) &&
       "prompt" in event &&
@@ -418,8 +450,12 @@ export default function requiredSkillRouter(pi: ExtensionAPI) {
   });
 
   pi.on("tool_call", async (event, ctx) => {
-    const effectiveSystemPrompt = resolveEffectiveSystemPrompt(pi, ctx?.getSystemPrompt?.() ?? "");
-    const effectiveBlindTester = blindTesterActive || isBlindTesterSystemPrompt(effectiveSystemPrompt);
+    const runtimePersonaId = resolveLarvaActivePersonaId(pi);
+    const effectiveBlindTester =
+      runtimePersonaId !== undefined
+        ? runtimePersonaId === "blind-tester"
+        : blindTesterActive ||
+          isBlindTesterSystemPrompt(resolveEffectiveSystemPrompt(pi, ctx?.getSystemPrompt?.() ?? ""));
     if (effectiveBlindTester) {
       const blindVerdict = shouldBlockBlindTesterToolCall(event.toolName, event.input);
       if (blindVerdict.block) {

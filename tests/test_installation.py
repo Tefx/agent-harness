@@ -86,9 +86,9 @@ def test_overlay_install_then_public_reconciles_only_managed_assets(isolated_har
         assert stat.S_IMODE((pi / name).stat().st_mode) == 0o600
     for path in (build / "larva").glob("*.json"):
         assert stat.S_IMODE(path.stat().st_mode) == 0o644
-        assert stat.S_IMODE((home / ".pi/larva" / path.name).stat().st_mode) == 0o644
+        assert stat.S_IMODE((home / ".larva" / path.name).stat().st_mode) == 0o644
     assert (build / "AGENTS.md").read_text().endswith("\n\nLocal guidance.\n")
-    assert get(build / "larva/thinking-policy.json")["personas"]["general"] == "low"
+    assert get(build / "larva/config.json")["default_persona"] == "general"
     assert get(build / "larva/model-map.codex.json") == get(build / "larva/model-map.json")
     assert get(legacy) == host_state and not (pi / "settings.json").is_symlink()
     settings = get(pi / "settings.json")
@@ -258,6 +258,6 @@ def test_install_updates_outdated_npm_package_and_prunes_only_dead_children(isol
     run(root, env, "build.py", "--no-overlay", "--install")
     assert (home / "update-log").read_text().splitlines() == ["update", "--extensions"]
     assert not dead.exists() and live.is_dir() and malformed.is_dir() and symlink.is_symlink()
-    put(modules / "pi-larva/package.json", {"version": "0.8.12"})
+    put(modules / "pi-larva/package.json", {"version": "0.9.0"})
     run(root, env, "build.py", "--no-overlay", "--install")
     assert (home / "update-log").read_text().splitlines() == ["update", "--extensions"]

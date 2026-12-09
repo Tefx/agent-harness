@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -168,8 +169,21 @@ def resolve_host_id(pi_dir: Path | None = None) -> str | None:
     return cleaned
 
 
-def managed_personas_path(home: Path | None = None) -> Path:
-    return (home or Path.home()) / ".pi/larva/.managed-personas.json"
+def resolve_larva_home(home: Path | None = None) -> Path:
+    raw = os.environ.get("LARVA_HOME")
+    if raw is None or raw == "":
+        return (home or Path.home()) / ".larva"
+    path = Path(raw)
+    # Node's path.normalize preserves a single trailing separator, unlike pathlib.
+    if (not path.is_absolute() or "\0" in raw or os.sep * 2 in raw
+            or raw not in (os.path.normpath(raw), os.path.normpath(raw) + os.sep)):
+        raise ValueError(f"LARVA_HOME must be a normalized absolute path: {raw!r}")
+    return path
+
+
+def managed_personas_path(larva_home: Path | None = None) -> Path:
+    base = larva_home if larva_home is not None else resolve_larva_home()
+    return base / ".managed-personas.json"
 
 
 def _tool_policy(value: Any, label: str) -> dict[str, list[str]]:
@@ -237,6 +251,7 @@ class Configuration:
     thinking: dict[str, Any]
     tools: dict[str, Any]
     excluded: frozenset[str] = frozenset()
+    external: frozenset[str] = frozenset()
 
 
 def _persona_hosts(value: Any, label: str) -> list[str] | None:
@@ -308,28 +323,46 @@ def load_configuration(
         if not isinstance(description, str) or not description.strip() or not isinstance(spawn, bool):
             raise ValueError(f"{name}.md requires a description and boolean can_spawn")
         policy = _tool_policy(frontmatter.get("tools"), name)
+        persona_thinking = _level(config.get("thinking", default), ident)
+        runtime_tools = pi_runtime_policy(policy)
         active[ident] = Persona(ident, variant, {
-            "id": ident, "prompt": remainder.strip(), "description": description.strip(),
-            "model": model_id, "spec_version": "0.1.0",
-            "capabilities": _capabilities(policy), "can_spawn": spawn,
+            "id": ident,
+            "description": description.strip(),
+            "prompt": remainder.strip(),
+            "model": model_id,
+            "thinking": persona_thinking,
+            "can_spawn": spawn,
+            "tools": {
+                "allow": sorted(runtime_tools.get("allow", [])),
+                "deny": sorted(runtime_tools.get("deny", [])),
+            },
         })
-        thinking[ident] = _level(config.get("thinking", default), ident)
-        tools[ident] = pi_runtime_policy(policy)
+        thinking[ident] = persona_thinking
+        tools[ident] = runtime_tools
     if not active:
         raise ValueError("Active personas must be non-empty after host filtering")
+    external_ids: set[str] = set()
     for persona_id, entry in external.items():
         ident = _identifier(persona_id, "external persona ID")
         config = _mapping(entry, ident)
-        if (set(config) != {"spec_owner", "tool_policy", "thinking"}
-            or not isinstance(config["spec_owner"], str) or not config["spec_owner"].strip()):
+        allowed_keys = {"spec_owner", "tool_policy", "thinking"}
+        if (
+            not set(config) <= allowed_keys
+            or not isinstance(config.get("spec_owner"), str)
+            or not config["spec_owner"].strip()
+        ):
             raise ValueError(f"Invalid externally managed persona: {ident}")
-        thinking[ident] = _level(config["thinking"], ident)
-        tools[ident] = pi_runtime_policy(_tool_policy(config["tool_policy"], ident))
+        external_ids.add(ident)
+        if "thinking" in config:
+            thinking[ident] = _level(config["thinking"], ident)
+        if "tool_policy" in config:
+            tools[ident] = pi_runtime_policy(_tool_policy(config["tool_policy"], ident))
     return Configuration(
         active,
         {"schema_version": 1, "default": default, "personas": thinking},
         {"personas": tools},
         excluded=frozenset(excluded),
+        external=frozenset(external_ids),
     )
 
 
@@ -373,11 +406,17 @@ def _larva_command() -> list[str]:
         ):
             raise ValueError("LARVA_CLI_ARGV_JSON must be a non-empty JSON string array")
         return command
+    pi_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi/agent")
+    cli = pi_dir / "npm/node_modules/pi-larva/dist/cli.mjs"
+    if cli.is_file():
+        return ["node", str(cli)]
     candidate = Path.home() / ".local/bin/larva"
     if candidate.is_file() and os.access(candidate, os.X_OK):
         return [str(candidate)]
     found = shutil.which("larva")
-    return [found] if found else ["uvx", "--from", "larva>=0.8.12", "larva"]
+    if found:
+        return [found]
+    raise RuntimeError("Larva CLI executable not found; install pi-larva or set LARVA_CLI_ARGV_JSON")
 
 
 class Registry:
@@ -401,21 +440,35 @@ class Registry:
             raise ValueError(f"Invalid personas list in managed persona ledger: {path}")
         return set(personas)
 
-    def _write_managed(self, config: Configuration) -> None:
+    def _write_managed(self, personas: Iterable[str]) -> None:
         if self.managed_state_path is None:
             return
         _atomic_replace_file(
             self.managed_state_path,
-            json_bytes({"schema_version": 1, "personas": sorted(config.active)}),
+            json_bytes({"schema_version": 1, "personas": sorted(set(personas))}),
             0o644,
         )
 
     def request(self, *args: str) -> Any:
         result = subprocess.run([*self.command, *args, "--json"], capture_output=True, text=True)
         if result.returncode:
-            raise RuntimeError(f"Larva {' '.join(args)} failed: {result.stderr.strip() or result.stdout.strip()}")
-        value = json.loads(result.stdout)
-        if not isinstance(value, dict) or "data" not in value:
+            detail = result.stderr.strip() or result.stdout.strip()
+            try:
+                err_payload = json.loads(result.stdout)
+                if isinstance(err_payload, dict) and err_payload.get("ok") is False:
+                    err = err_payload.get("error")
+                    if isinstance(err, dict):
+                        code = err.get("code", "")
+                        msg = err.get("message", "")
+                        detail = f"{code}: {msg}" if code and msg else (msg or detail)
+            except ValueError:
+                pass
+            raise RuntimeError(f"Larva {' '.join(args)} failed: {detail}")
+        try:
+            value = json.loads(result.stdout)
+        except ValueError as exc:
+            raise RuntimeError(f"Larva {' '.join(args)} returned invalid JSON") from exc
+        if not isinstance(value, dict) or value.get("ok") is not True or "data" not in value:
             raise RuntimeError(f"Larva {' '.join(args)} returned an invalid envelope")
         return value["data"]
 
@@ -427,64 +480,44 @@ class Registry:
             raise RuntimeError(f"Larva {' '.join(args)} returned invalid records")
         return {entry["id"]: entry for entry in entries}
 
-    def variants(self, ident: str) -> tuple[str, list[str]]:
-        metadata = self.request("variant", "list", ident)
-        if isinstance(metadata, dict):
-            active, names = metadata.get("active"), metadata.get("variants")
-            if isinstance(active, str) and isinstance(names, list) and all(
-                isinstance(name, str) for name in names
-            ) and active in names:
-                return active, names
-        raise RuntimeError(f"Invalid Larva variant metadata for {ident}")
+    def put_all(self, personas: dict[str, Persona]) -> None:
+        with tempfile.TemporaryDirectory(prefix="harness-personas-") as directory:
+            staging = Path(directory)
+            for ident, persona in personas.items():
+                (staging / f"{ident}.json").write_bytes(json_bytes(persona.spec))
+            result = self.request("persona", "put", str(staging))
+        if not isinstance(result, dict):
+            raise RuntimeError("Larva persona put returned an invalid record")
+        committed = result.get("committed_ids")
+        if not isinstance(committed, list) or set(committed) != set(personas):
+            raise RuntimeError("Larva persona put did not commit all expected personas")
 
-    def register(self, persona: Persona, existing: dict | None) -> None:
-        if existing is not None:
-            self.update_contract(persona, existing)
-        with tempfile.TemporaryDirectory(prefix="harness-persona-") as directory:
-            path = Path(directory) / "spec.json"
-            path.write_bytes(json_bytes(persona.spec))
-            self.request("register", str(path), "--variant", persona.variant)
-        self.request("variant", "activate", persona.id, persona.variant)
-
-    def update_contract(self, persona: Persona, existing: dict) -> None:
-        """Larva registers variants only against an identical base contract."""
-        spec = persona.spec
-        old_caps = _mapping(existing.get("capabilities"), f"{persona.id} capabilities")
-        if existing.get("spec_version") != spec["spec_version"] or old_caps.keys() - spec["capabilities"].keys():
-            raise RuntimeError(f"Cannot migrate {persona.id}: unsupported registry contract; no variants removed")
-        changes = {key: spec[key] for key in ("description", "can_spawn") if existing.get(key) != spec[key]}
-        changes.update({f"capabilities.{key}": value for key, value in spec["capabilities"].items()
-                        if old_caps.get(key) != value})
-        if changes:
-            args = []
-            for key, value in changes.items():
-                args.extend(("--set", f"{key}={str(value).lower() if isinstance(value, bool) else value}"))
-            self.request("update", persona.id, *args)
-
-    def retired(self, config: Configuration) -> list[str]:
-        registered = self.indexed("list")
+    def retired(
+        self,
+        config: Configuration,
+        *,
+        registered: dict[str, dict] | None = None,
+    ) -> list[str]:
+        present = registered if registered is not None else self.indexed("persona", "list")
         candidates = KNOWN_RETIRED_HARNESS_IDS | self._prior_managed() | set(config.excluded)
-        return sorted((candidates & registered.keys()) - config.tools["personas"].keys())
+        retained = config.active.keys() | config.external
+        return sorted((candidates & present.keys()) - retained)
 
     def sync(self, config: Configuration, *, prune: bool) -> None:
-        existing = self.indexed("export", "--all")
-        for ident, persona in config.active.items():
-            self.register(persona, existing.get(ident))
-            if prune:
-                active, variants = self.variants(ident)
-                if active != persona.variant:
-                    raise RuntimeError(f"Larva did not activate {ident}/{persona.variant}")
-                for variant in sorted(set(variants) - {active}):
-                    self.request("variant", "delete", ident, variant)
+        prior = self._prior_managed()
+        self.put_all(config.active)
         if prune:
-            for ident in self.retired(config):
-                self.request("delete", ident)
+            retired_ids = self.retired(config)
+            if retired_ids:
+                self.request("persona", "rm", *retired_ids)
             self.check(config)
-        self._write_managed(config)
+            self._write_managed(config.active)
+        else:
+            self._write_managed(prior | set(config.active))
 
     def check(self, config: Configuration) -> None:
-        issues = [f"retired persona: {ident}" for ident in self.retired(config)]
-        specs = self.indexed("export", "--all")
+        specs = self.indexed("persona", "list", "--full")
+        issues = [f"retired persona: {ident}" for ident in self.retired(config, registered=specs)]
         for ident, persona in config.active.items():
             actual = specs.get(ident)
             if actual is None:
@@ -493,9 +526,6 @@ class Registry:
             for key, expected in persona.spec.items():
                 if actual.get(key) != expected:
                     issues.append(f"{ident}: {key} differs")
-            active, variants = self.variants(ident)
-            if active != persona.variant or variants != [persona.variant]:
-                issues.append(f"{ident}: registry variants differ")
         if issues:
             raise RuntimeError("Larva registry drift:\n" + "\n".join(issues))
 
@@ -506,7 +536,7 @@ def main() -> None:
     parser.add_argument("--host-id", help="override host identifier (default: HARNESS_HOST_ID or <pi_dir>/.host-id)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="check registry parity without changing it")
-    mode.add_argument("--prune", action="store_true", help="prune retired harness IDs and inactive harness variants")
+    mode.add_argument("--prune", action="store_true", help="prune retired harness IDs")
     mode.add_argument("--write-policies", type=Path, metavar="DIR")
     mode.add_argument("--check-policies", type=Path, metavar="DIR")
     args = parser.parse_args()
@@ -521,11 +551,11 @@ def main() -> None:
             render_policies(config, policy_dir, check=args.check_policies is not None)
             print(f"Policies: {len(config.active)} active personas")
             return
-        registry = Registry(_larva_command(), managed_state_path=managed_personas_path(home))
+        larva_home = resolve_larva_home(home)
+        registry = Registry(_larva_command(), managed_state_path=managed_personas_path(larva_home))
         if args.check:
             registry.check(config)
         else:
-            render_policies(config, ROOT / ".build/pi/larva")
             registry.sync(config, prune=args.prune)
         print(f"Larva registry: {len(config.active)} active personas")
     except (OSError, RuntimeError, ValueError, yaml.YAMLError) as exc:

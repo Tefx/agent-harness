@@ -1,5 +1,5 @@
 // purpose: Exercise installed Pi native MCP loading with managed child sources, without model requests.
-// usage: node native_mcp_loading.mjs <pi-package-dir> <fixture-dir> <child-config> <profile-settings> <mode> [larva-extension]
+// usage: node native_mcp_loading.mjs <pi-package-dir> <fixture-dir> <captured-sources-json> <profile-settings> <mode>
 // effects: Fixture-only stdio MCP children and files; no network/model or live configuration writes.
 // requires: Installed native Pi SDK, Node, an isolated HOME and PI_CODING_AGENT_DIR.
 import assert from "node:assert/strict";
@@ -38,7 +38,7 @@ if (process.argv[2] === "--server") {
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\n");
   });
 } else {
-  const [packageDir, fixture, childConfig, profileSettings, mode, larvaExtension] = process.argv.slice(2);
+  const [packageDir, fixture, capturedSourcesPath, profileSettings, mode] = process.argv.slice(2);
   const sdk = await import(pathToFileURL(path.join(packageDir, "dist/index.js")));
   const builtins = await import(pathToFileURL(path.join(packageDir, "dist/extensions/index.js")));
   const { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } = sdk;
@@ -53,13 +53,9 @@ if (process.argv[2] === "--server") {
   const settingsManager = SettingsManager.create(fixture, agentDir);
   let sources = [];
   if (mode === "child") {
-    const { loadSubagentRuntimeConfig } = await import(pathToFileURL(larvaExtension));
-    const config = loadSubagentRuntimeConfig({
-      PI_CODING_AGENT_DIR: agentDir,
-      LARVA_PI_SUBAGENT_CONFIG_FILE: childConfig,
-    });
-    assert.ok(Array.isArray(config.extension_sources), JSON.stringify(config));
-    sources = config.extension_sources;
+    const captured = JSON.parse(await readFile(capturedSourcesPath, "utf8"));
+    assert.ok(Array.isArray(captured.extension_paths), JSON.stringify(captured));
+    sources = captured.extension_paths;
   }
   const resourceLoader = new DefaultResourceLoader({
     cwd: fixture, agentDir, settingsManager, noExtensions: mode !== "main",
@@ -71,7 +67,8 @@ if (process.argv[2] === "--server") {
   assert.deepEqual(resourceLoader.getExtensions().errors, []);
   const loaded = resourceLoader.getExtensions().extensions.map(e => e.path);
   for (const source of sources) assert.ok(loaded.some(p => p === source || p.startsWith(source + path.sep)), `missing source ${source}: ${loaded}`);
-  const nuncEntry = await realpath(path.join(agentDir, "npm/node_modules/pi-nunc", "dist/src/index.js"));
+  const baseAgentDir = process.env.LARVA_PI_BASE_AGENT_DIR || agentDir;
+  const nuncEntry = await realpath(path.join(baseAgentDir, "npm/node_modules/pi-nunc", "dist/src/index.js"));
   const localEntries = await Promise.all(loaded.filter(p => path.isAbsolute(p)).map(p => realpath(p)));
   assert.equal(localEntries.filter(p => p === nuncEntry).length, 1, `${mode}: Nunc loads once`);
   const { session } = await createAgentSession({ cwd: fixture, agentDir, resourceLoader, settingsManager, sessionManager: SessionManager.create(fixture, path.join(agentDir, "sessions")) });

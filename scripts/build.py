@@ -24,13 +24,13 @@ if not __package__:
 
 from scripts.sync_larva import (
     ROOT, _atomic_replace_file, add_overlay_flags, json_bytes, load_configuration,
-    merge_mappings, render_policies, resolve_host_id, resolve_overlay,
+    merge_mappings, resolve_host_id, resolve_larva_home, resolve_overlay,
 )
 
 SETTINGS_UNION = frozenset({"packages", "enabledModels", "defaultTools"})
 LARVA_UNION = frozenset({"extension_sources", "prefix_rules"})
 ADAPTER = "vectl_plan_mutation_admission.py"
-LARVA_CONFIGS = ("compaction", "subagent-runtime", "model-map", "model-map.openrouter")
+LARVA_CONFIGS = ("config", "model-map", "model-map.openrouter")
 LEGACY_MANAGED = {
     "skills": ["contract-and-simplicity", "dse-closure", "harness-rsi", "plan-retro-audit"],
     "extensions": ["conversation-md-export", "provider-resilience", "reminder.ts", "required-skill-router"],
@@ -212,7 +212,7 @@ def render(
                             _read_overlay(overlay, "pi/models.overlay.json"), models_by_id=True)
     mcp = _build_mcp(root, overlay, home, pi_dir)
     effective_host_id = host_id if host_id is not None else resolve_host_id(pi_dir)
-    config = load_configuration(root, overlay, host_id=effective_host_id)
+    load_configuration(root, overlay, host_id=effective_host_id)
     larva = {}
     for name in LARVA_CONFIGS:
         path = pi_source / "larva" / f"{name}.json"
@@ -229,7 +229,9 @@ def render(
     _write_json(output / "mcp.json", mcp)
     for name, value in larva.items():
         _write_json(output / "larva" / f"{name}.json", value, 0o644)
-    render_policies(config, output / "larva")
+    # Retire only our generated 0.8 artifacts, never files in the operator's legacy store.
+    for name in ("compaction", "subagent-runtime", "tool-policy", "thinking-policy"):
+        (output / "larva" / f"{name}.json").unlink(missing_ok=True)
     return output
 
 
@@ -412,7 +414,7 @@ def prune_dead_child_runtimes(runtime: Path) -> None:
 
 def install(root: Path, overlay: Path | None, home: Path, pi_dir: Path, output: Path, *, verbose: bool) -> None:
     override = overlay / "pi" if overlay else None
-    larva = home / ".pi/larva"
+    larva = resolve_larva_home(home)
     paths = {"skills": pi_dir / "skills", "extensions": pi_dir / "extensions", "prompts": pi_dir / "prompts"}
     for directory in (pi_dir, pi_dir / "scripts", larva, *paths.values()):
         _require_directory_path(directory)
@@ -445,7 +447,7 @@ def install(root: Path, overlay: Path | None, home: Path, pi_dir: Path, output: 
             _write_json(dest, read_json(dest, optional=True))
     for name in ("AGENTS.md", "models.json"):
         _atomic_replace_file(pi_dir / name, (output / name).read_bytes(), 0o644)
-    for name in (*LARVA_CONFIGS, "model-map.codex", "thinking-policy", "tool-policy"):
+    for name in (*LARVA_CONFIGS, "model-map.codex"):
         filename = f"{name}.json"
         _atomic_replace_file(larva / filename, (output / "larva" / filename).read_bytes(), 0o644)
     scripts = root / "pi/scripts"
@@ -462,7 +464,7 @@ def install(root: Path, overlay: Path | None, home: Path, pi_dir: Path, output: 
     _write_json(manifest_path, manifest)
     print(f"Installed Pi configuration ({count} managed MCP servers)")
 
-    prune_dead_child_runtimes(larva / "runtime")
+    prune_dead_child_runtimes(home / ".pi/larva/runtime")
     online = os.environ.get("PI_OFFLINE") != "1"
     pi = shutil.which("pi") if online else None
     modules = pi_dir / "npm/node_modules"

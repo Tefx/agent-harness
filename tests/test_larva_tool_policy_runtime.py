@@ -1,118 +1,264 @@
-"""Optional integration against Larva's real Pi policy filter and call gate.
+"""Integration tests against Larva 0.9's real CLI and Pi extension.
 
-Run with LARVA_PI_EXTENSION=/absolute/path/to/contrib/pi-extension/larva.ts or
-with npm:pi-larva installed under PI_CODING_AGENT_DIR.
-Uses isolated temporary policy/CLI fixtures; never switches a live persona or
-invokes MCP. Node must support TypeScript imports and Larva's dependencies.
+Run with LARVA_PI_EXTENSION=/absolute/path/to/dist/pi-extension.js (and optional
+LARVA_CLI=/absolute/path/to/dist/cli.mjs) or with npm:pi-larva@^0.9.0 installed
+under PI_CODING_AGENT_DIR. Uses isolated temporary LARVA_HOME and
+PI_CODING_AGENT_DIR fixtures; never touches ~/.larva, ~/.pi/agent, or models.
 """
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
-from scripts.sync_larva import load_configuration, pi_runtime_policy
+import yaml
+
+from scripts.sync_larva import Registry, load_configuration, managed_personas_path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_tool_policy_and_gateway_boundary_in_real_larva(tmp_path, node, larva_extension):
-    policies = {
-        "reader": pi_runtime_policy({"allow": ["read"]}),
-        "source-reader": pi_runtime_policy({"allow": ["read", "grep"]}),
-        "writer": pi_runtime_policy({"allow": ["read", "write", "edit", "bash", "grep"]}),
-        "deny-reader": pi_runtime_policy({"deny": ["write", "edit", "apply_patch", "multiedit"]}),
-        "mcp-only": pi_runtime_policy({"allow": ["mcp__demo__lookup"]}),
+def _write_fixture_repo(repo: Path) -> None:
+    (repo / "agents").mkdir(parents=True)
+    gate_entry = yaml.safe_load((ROOT / "agents.yaml").read_text())["agents"]["gate-reviewer"]
+    gate_variant = gate_entry.get("variant", "default") if isinstance(gate_entry, dict) else "default"
+    gate_file = "gate-reviewer.md" if gate_variant == "default" else f"gate-reviewer.{gate_variant}.md"
+    (repo / "models.yaml").write_text(
+        "default: fixture/model\n"
+        "auditor_deep: fixture/model\n"
+    )
+    (repo / "agents.yaml").write_text(
+        "thinking: medium\n"
+        "agents:\n"
+        "  reader: {model: default, thinking: low}\n"
+        "  source-reader: {model: default, thinking: low}\n"
+        "  writer: {model: default, thinking: medium}\n"
+        "  deny-reader: {model: default, thinking: medium}\n"
+        f"  gate-reviewer: {{model: auditor_deep, variant: {gate_variant}, thinking: high}}\n"
+        "  mcp-only: {model: default, thinking: low}\n"
+    )
+    shutil.copyfile(ROOT / "agents" / gate_file, repo / "agents" / gate_file)
+    specs = {
+        "reader": ("Read-only fixture.", {"allow": ["read"]}),
+        "source-reader": ("Source reader fixture.", {"allow": ["read", "grep"]}),
+        "writer": ("Writer fixture.", {"allow": ["read", "write", "edit", "bash", "grep"]}),
+        "deny-reader": ("Deny reader fixture.", {"deny": ["write", "edit", "apply_patch", "multiedit"]}),
+        "mcp-only": ("MCP-only fixture.", {"allow": ["mcp__demo__lookup"]}),
     }
-    current = load_configuration(ROOT, None).tools["personas"]
-    policies["gate"] = current["gate-reviewer"]
-    policy_file = tmp_path / "policy.json"
-    policy_file.write_text(json.dumps({"personas": policies}))
-    cli = tmp_path / "fake-larva.mjs"
-    cli.write_text('''
-const [, , command, id, flag] = process.argv;
-if (command !== "resolve" || flag !== "--json") process.exit(3);
-process.stdout.write(JSON.stringify({data: {
-  id, description: "Policy fixture", prompt: "Policy fixture",
-  model: "provider/model", capabilities: {}, spec_version: "0.1.0",
-  spec_digest: "sha256:" + id, can_spawn: false
-}}));
+    for ident, (desc, tools) in specs.items():
+        mode, items = next(iter(tools.items()))
+        tool_lines = "\n".join(f"    - {name}" for name in items)
+        (repo / "agents" / f"{ident}.md").write_text(
+            f"---\ndescription: {desc}\ncan_spawn: false\ntools:\n  {mode}:\n{tool_lines}\n---\n{desc}\n"
+        )
+
+
+def test_tool_policy_and_gateway_boundary_in_real_larva(
+    tmp_path: Path,
+    node: str,
+    native_pi: Path,
+    larva_extension: Path,
+    larva_cli: Path,
+    monkeypatch,
+) -> None:
+    repo = tmp_path / "repo"
+    _write_fixture_repo(repo)
+    config = load_configuration(repo, None)
+
+    home = tmp_path / "home"
+    agent_dir = home / ".pi/agent"
+    agent_dir.mkdir(parents=True)
+    larva_home = tmp_path / "larva-home"
+    larva_home.mkdir()
+    (larva_home / "config.json").write_text(json.dumps({"default_persona": None, "switch_mode": "free"}))
+
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith("LARVA_")}
+    env = {
+        **clean_env,
+        "HOME": str(home),
+        "PI_CODING_AGENT_DIR": str(agent_dir),
+        "LARVA_HOME": str(larva_home),
+        "PI_OFFLINE": "1",
+    }
+    for key in ("HOME", "PI_CODING_AGENT_DIR", "LARVA_HOME"):
+        monkeypatch.setenv(key, env[key])
+    registry = Registry([node, str(larva_cli)], managed_state_path=managed_personas_path(larva_home))
+    registry.sync(config, prune=True)
+
+    (agent_dir / "settings.json").write_text(json.dumps({
+        "defaultTools": ["+grep", "+find", "+ls", "+codemode", "+tool_search"],
+        "defaultProvider": "fixture",
+        "defaultModel": "model",
+    }))
+    (agent_dir / "models.json").write_text(json.dumps({
+        "providers": {
+            "fixture": {
+                "baseUrl": "http://127.0.0.1",
+                "api": "openai-completions",
+                "apiKey": "fixture-key",
+                "models": [{
+                    "id": "model",
+                    "name": "Fixture Model",
+                    "reasoning": True,
+                    "input": ["text"],
+                    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+                    "contextWindow": 128000,
+                    "maxTokens": 4096,
+                }],
+            }
+        }
+    }))
+
+    fixture_ext = tmp_path / "fixture-tools.mjs"
+    fixture_ext.write_text(r'''
+export default function (pi) {
+  for (const name of [
+    "nunc_memory_read", "nunc_memory_patch",
+    "mcp__demo__lookup", "mcp__demo__mutate",
+    "mcp__invar__invar_doc_toc", "mcp__invar__invar_doc_read",
+    "mcp__invar__invar_doc_read_many", "mcp__invar__invar_doc_find",
+    "mcp__invar__invar_doc_replace", "mcp__invar__invar_doc_insert",
+    "mcp__invar__invar_doc_delete",
+  ]) {
+    pi.registerTool({
+      name, label: name, description: `Fixture ${name}`,
+      ...(name === "mcp__invar__invar_doc_replace" || name === "mcp__demo__mutate" ? { exposure: "deferred" } : {}),
+      parameters: { type: "object", properties: {} },
+      async execute() { return { content: [{ type: "text", text: `ok:${name}` }], details: { name } }; },
+    });
+  }
+}
 ''')
+
     script = r'''
 import assert from "node:assert/strict";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
-const mod = await import(pathToFileURL(process.env.LARVA_EXTENSION_PATH).href);
+
+const sdk = await import(pathToFileURL(path.join(process.env.NATIVE_PI_DIR, "dist/index.js")).href);
+const builtins = await import(pathToFileURL(path.join(process.env.NATIVE_PI_DIR, "dist/extensions/index.js")).href);
+const { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } = sdk;
+const settingsManager = SettingsManager.create(process.env.FIXTURE_DIR, process.env.PI_CODING_AGENT_DIR);
+
+const runRole = async (id, fn) => {
+  const resourceLoader = new DefaultResourceLoader({
+    cwd: process.env.FIXTURE_DIR, agentDir: process.env.PI_CODING_AGENT_DIR, settingsManager,
+    noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+    extensionFactories: builtins.builtInExtensions,
+    additionalExtensionPaths: ["builtin:codemode", "builtin:tool-search", process.env.FIXTURE_EXT_PATH, process.env.LARVA_EXTENSION_PATH],
+  });
+  await resourceLoader.reload();
+  assert.deepEqual(resourceLoader.getExtensions().errors, []);
+  const { session } = await createAgentSession({
+    cwd: process.env.FIXTURE_DIR, agentDir: process.env.PI_CODING_AGENT_DIR, resourceLoader, settingsManager,
+    sessionManager: SessionManager.inMemory(process.env.FIXTURE_DIR),
+  });
+  try {
+    await session.bindExtensions({});
+    let nextCall = null;
+    let serial = 0;
+    session.agent.streamFunction = () => {
+      const call = nextCall;
+      nextCall = null;
+      const model = session.agent.state.model;
+      const message = {
+        role: "assistant",
+        content: call ? [{ type: "toolCall", ...call }] : [{ type: "text", text: "done" }],
+        api: model.api, provider: model.provider, model: model.id,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: call ? "toolUse" : "stop", timestamp: Date.now(),
+      };
+      return {
+        async *[Symbol.asyncIterator]() { yield { type: "start", partial: message }; yield { type: "done", reason: message.stopReason, message }; },
+        result: async () => message,
+      };
+    };
+    const invoke = async (name, args = {}) => {
+      const callId = `call-${++serial}`;
+      nextCall = { id: callId, name, arguments: args };
+      await session.agent.prompt(`invoke ${name}`);
+      const result = session.messages.find(m => m.role === "toolResult" && m.toolCallId === callId);
+      assert.ok(result, `missing toolResult for ${name}`);
+      return result;
+    };
+    const sw = await invoke("larva_persona_switch", { persona_id: id, reason: "test role" });
+    assert.equal(sw.isError, false, `${id} switch failed: ${JSON.stringify(sw)}`);
+    await fn(session, invoke);
+  } finally {
+    await session.extensionRunner.emit({ type: "session_shutdown", reason: "exit" });
+    session.dispose();
+  }
+};
+
 const docReads = ["toc", "read", "read_many", "find"].map(x => `mcp__invar__invar_doc_${x}`);
 const docWrites = ["replace", "insert", "delete"].map(x => `mcp__invar__invar_doc_${x}`);
-const baseline = ["read", "write", "edit", "bash", "grep", "webfetch", "apply_patch", "multiedit",
-  "codemode", "tool_search", "mcp", "mcpScript", "mcp__invar", "mcp__demo__lookup", "mcp__demo__mutate",
-  "nunc_memory_read", "nunc_memory_patch", ...docReads, ...docWrites];
-const ctx = {
-  env: {
-    HOME: process.env.FIXTURE_HOME,
-    LARVA_PI_TOOL_POLICY_FILE: process.env.FIXTURE_POLICY,
-    LARVA_CLI_ARGV_JSON: JSON.stringify([process.execPath, process.env.FIXTURE_CLI]),
-  },
-  ui: { setStatus: async () => undefined },
-  modelRegistry: { find: async () => ({id: "model"}) },
-};
-let active = [...baseline];
-const pi = {
-  getAllTools: async () => baseline,
-  getActiveTools: async () => [...active],
-  setActiveTools: async tools => { active = tools; return true; },
-  setModel: async () => true,
-};
-for (const id of ["reader", "source-reader", "writer", "deny-reader", "gate"]) {
-  const result = await mod.commitPersona(id, ctx, pi);
-  assert.equal(result.ok, true, JSON.stringify(result));
-  assert.ok(active.includes("read"), `${id}: read exposure`);
-  assert.equal(mod.decideToolCall("read").action, "allow", `${id}: read gate`);
-  assert.equal(active.includes("write"), id === "writer", `${id}: write exposure`);
-  assert.equal(mod.decideToolCall("write").action, id === "writer" ? "allow" : "deny", `${id}: write gate`);
-  assert.equal(mod.decideToolCall("grep").action, id === "reader" ? "deny" : "allow", `${id}: grep gate`);
-  for (const name of ["nunc_memory_read", "nunc_memory_patch"]) {
-    assert.ok(active.includes(name), `${id}: ${name} exposure`);
-    assert.equal(mod.decideToolCall(name).action, "allow", `${id}: ${name} gate`);
-  }
-  for (const name of ["codemode", "tool_search"]) {
-    assert.equal(mod.decideToolCall(name).action, "allow");
-  }
-  for (const name of docWrites) {
-    assert.equal(mod.decideToolCall(name).action, "deny", `${id}: ${name} gate`);
-  }
-  for (const name of docReads) {
-    const allowed = ["deny-reader", "gate"].includes(id);
-    assert.equal(active.includes(name), allowed, `${id}: ${name} exposure`);
-    assert.equal(mod.decideToolCall(name).action, allowed ? "allow" : "deny", `${id}: ${name} gate`);
-  }
-  for (const name of ["mcp", "mcpScript", "mcp__invar"]) {
-    assert.equal(mod.decideToolCall(name).action, ["deny-reader", "gate"].includes(id) ? "allow" : "deny");
-  }
+
+for (const id of ["reader", "source-reader", "writer", "deny-reader", "gate-reviewer"]) {
+  await runRole(id, async (session, invoke) => {
+    const active = session.getActiveToolNames();
+    for (const tool of ["nunc_memory_read", "nunc_memory_patch", "codemode", "tool_search"]) {
+      assert.ok(active.includes(tool), `${id}: ${tool} exposure`);
+    }
+    assert.equal((await invoke("nunc_memory_read")).isError, false, `${id}: nunc_memory_read allowed`);
+
+    const writeAllowed = id === "writer";
+    assert.equal(active.includes("write"), writeAllowed, `${id}: write exposure`);
+    const writeCall = await invoke("write", { path: "probe.txt", content: "x" });
+    assert.equal(writeCall.isError, !writeAllowed, `${id}: write gate`);
+    if (!writeAllowed) {
+      assert.match(JSON.stringify(writeCall), /Tool write not found|LARVA_TOOL_DENIED/);
+    }
+
+    const grepAllowed = id !== "reader";
+    assert.equal(active.includes("grep"), grepAllowed, `${id}: grep exposure`);
+    if (!grepAllowed) {
+      const grepCall = await invoke("grep", { pattern: "x" });
+      assert.equal(grepCall.isError, true, `${id}: grep should be denied`);
+      assert.match(JSON.stringify(grepCall), /Tool grep not found|LARVA_TOOL_DENIED/);
+    }
+
+    const docsAllowed = ["deny-reader", "gate-reviewer"].includes(id);
+    for (const tool of docReads) {
+      assert.equal(active.includes(tool), docsAllowed, `${id}: ${tool} exposure`);
+      assert.equal((await invoke(tool)).isError, !docsAllowed, `${id}: ${tool} gate`);
+    }
+    for (const tool of docWrites) {
+      assert.equal(active.includes(tool), false, `${id}: ${tool} hidden`);
+      assert.equal((await invoke(tool)).isError, true, `${id}: ${tool} denied`);
+    }
+    const nestedDocWrite = await invoke("codemode", { code: 'await tools.mcp__invar__invar_doc_replace({});' });
+    assert.equal(nestedDocWrite.isError, true, `${id}: nested codemode invar_doc_replace must be denied`);
+    assert.match(JSON.stringify(nestedDocWrite), /LARVA_TOOL_DENIED/);
+  });
 }
-const mcpOnlyResult = await mod.commitPersona("mcp-only", ctx, pi);
-assert.equal(mcpOnlyResult.ok, true, JSON.stringify(mcpOnlyResult));
-assert.equal(mod.decideToolCall("mcp__demo__lookup").action, "allow");
-assert.equal(mod.decideToolCall("tool_search").action, "allow");
-assert.equal(mod.decideToolCall("nunc_memory_read").action, "allow");
-assert.equal(mod.decideToolCall("nunc_memory_patch").action, "allow");
-for (const denied of ["read", "write", "bash", "codemode", "mcp__demo__mutate", ...docReads, ...docWrites]) {
-  assert.equal(active.includes(denied), false, `mcp-only should hide ${denied}`);
-  assert.equal(mod.decideToolCall(denied).action, "deny", `mcp-only should deny ${denied}`);
-}
-console.log("PASS: actual Larva activation/target gate across six role surfaces");
+
+await runRole("mcp-only", async (session, invoke) => {
+  const mcpActive = session.getActiveToolNames();
+  for (const tool of ["mcp__demo__lookup", "tool_search", "nunc_memory_read", "nunc_memory_patch"]) {
+    assert.ok(mcpActive.includes(tool), `mcp-only: ${tool} exposure`);
+  }
+  assert.equal((await invoke("mcp__demo__lookup")).isError, false);
+  assert.equal((await invoke("nunc_memory_read")).isError, false);
+  for (const denied of ["read", "write", "codemode", "mcp__demo__mutate", ...docReads, ...docWrites]) {
+    assert.equal(mcpActive.includes(denied), false, `mcp-only should hide ${denied}`);
+    assert.equal((await invoke(denied)).isError, true, `mcp-only should deny ${denied}`);
+  }
+});
+console.log("PASS: real Larva 0.9 CLI + Pi extension tool policy across six role surfaces");
 '''
+
+    runner = tmp_path / "run.mjs"
+    runner.write_text(script)
     result = subprocess.run(
-        [node, "--experimental-strip-types", "--input-type=module", "-e", script],
+        [node, str(runner)],
         cwd=tmp_path,
         env={
-            **os.environ,
-            "HOME": str(tmp_path),
-            "PI_CODING_AGENT_DIR": str(tmp_path / "agent"),
+            **env,
+            "NATIVE_PI_DIR": str(native_pi),
+            "FIXTURE_DIR": str(tmp_path),
             "LARVA_EXTENSION_PATH": str(larva_extension),
-            "FIXTURE_HOME": str(tmp_path),
-            "FIXTURE_POLICY": str(policy_file),
-            "FIXTURE_CLI": str(cli),
+            "FIXTURE_EXT_PATH": str(fixture_ext),
         },
         text=True, capture_output=True, timeout=60,
     )

@@ -44,7 +44,7 @@ Decidable boundaries belong in executable code; open-world design trade-offs bel
 - **Compiled tool & spawn locks** (`scripts/sync_larva.py` + Larva): Compiles per-role frontmatter into runtime policies so read-only auditors, architects, and planners cannot mutate files, and leaf verifiers cannot recursively spawn subagents.
 - **Required-skill & black-box isolation gate** (`pi/extensions/required-skill-router`): Blocks file mutations on `[REQUIRES_SKILL: ...]` tasks until the required `SKILL.md` is read, and mechanically isolates `blind-tester` from reading internal `src/` implementation files.
 - **Schema-bound verification & gap surfacing** (`pi/scripts/review_report_validator.py`): Enforces `verifier.report.v2` and `gate.report.v2` contracts. When a target repository lacks a real browser/simulator harness, dense fixture, or same-workload baseline, verifiers refuse to substitute synthetic mocks and emit a structured `project_harness_gap` for controlled upstream remediation.
-- **Provider resilience & `/reload` continuity** (`pi/extensions/provider-resilience`, `pi/extensions/reminder.ts`): Normalizes cross-model reasoning signatures, retries transient malformed stream stops without altering user-selected reasoning effort, compacts idle interactive TUI sessions by context window, and preserves pending timers across `/reload`.
+- **Provider resilience & `/reload` continuity** (`pi/extensions/provider-resilience`, `pi/extensions/reminder.ts`): Normalizes cross-model reasoning signatures, retries transient malformed stream stops without altering user-selected reasoning effort, defers idle TUI compaction until Larva is ready and has handed off its last child result, and preserves pending timers across `/reload`.
 
 ### 4. Clean Context, Orthogonal Organization & Empirical Evolution
 
@@ -70,7 +70,7 @@ uv sync --locked
 ./install.sh
 ```
 
-`./install.sh` compiles public (and optional `private/` overlay) configurations into `.build/`, atomically installs instructions, extensions, prompts, scripts, and MCP definitions into `~/.pi/agent/` while preserving local credentials and unmanaged user assets, and synchronizes all 21 roles and generated policies into `~/.larva/registry` and `~/.pi/larva/`. Run `/reload` inside open Pi sessions to pick up changes immediately without interrupting active subagents or reminders.
+`./install.sh` compiles public (and optional `private/` overlay) configurations into `.build/`, atomically installs instructions, extensions, prompts, scripts, and MCP definitions into `~/.pi/agent/` while preserving local credentials and unmanaged user assets, and installs runtime configuration and persona definitions in `$LARVA_HOME` (default `~/.larva`). The Larva 0.9 CLI and Pi extension use the same definitions, including each role's thinking level and tool policy. Run `/reload` inside open Pi sessions to pick up changes immediately without interrupting active subagents or reminders.
 
 Run the offline verification suite with:
 
@@ -168,7 +168,7 @@ agent-harness/
 │   ├── extensions/            # required-skill-router, provider-resilience, reminder.ts
 │   ├── prompts/               # Slash workflows (/arch-design, /cs-review, /dse, ...)
 │   ├── scripts/               # Vectl plan admission guard & v2 report schema validator
-│   ├── larva/                 # Subagent runtime, compaction, and model-map profiles
+│   ├── larva/                 # Larva runtime settings and model-map profiles
 │   └── profile/               # Portable Pi settings and model overrides
 ├── skills/                    # On-demand lenses (contract-and-simplicity, dse-closure, harness-rsi, system-rewrite)
 ├── agents/                    # 21 role contracts partitioned by stance and tool authority
