@@ -20,8 +20,33 @@ const INVAR_WRITE_TOOLS = new Set([
   "invar_doc_delete",
 ]);
 const BLIND_TESTER_SPEC_RE = /<!--\s*larva-spec:\s*blind-tester@/i;
+const LARVA_RESOLVE_SYSTEM_PROMPT_EVENT = "larva:resolve-system-prompt:v1";
 const BLIND_ALLOWED_DOC_EXT_RE = /\.(?:md|mdx|rst|txt|json|yaml|yml|toml|proto|graphql|sql|d\.ts|h|hpp)$/i;
 const SKILL_EXPANSION_PREFIX_RE = /^<skill\s+name="([^"]+)"\s+location="([^"]+)">\r?\n[\s\S]*?\r?\n<\/skill>(?:\r?\n\r?\n([\s\S]*))?$/;
+
+export function resolveEffectiveSystemPrompt(
+  pi: { events?: { emit?: (channel: string, data: unknown) => void } } | undefined,
+  baseSystemPrompt: string,
+): string {
+  const fallback = String(baseSystemPrompt || "");
+  const emit = pi?.events?.emit;
+  if (typeof emit !== "function") return fallback;
+  let resolved: string | undefined;
+  try {
+    emit(LARVA_RESOLVE_SYSTEM_PROMPT_EVENT, {
+      scope: "main",
+      systemPrompt: fallback,
+      reply(result: { status?: string; systemPrompt?: string }) {
+        if (result && result.status === "ok" && typeof result.systemPrompt === "string") {
+          resolved = result.systemPrompt;
+        }
+      },
+    });
+  } catch {
+    return fallback;
+  }
+  return resolved ?? fallback;
+}
 
 export function isBlindTesterSystemPrompt(systemPrompt: string): boolean {
   return BLIND_TESTER_SPEC_RE.test(String(systemPrompt || ""));
@@ -356,7 +381,8 @@ export default function requiredSkillRouter(pi: ExtensionAPI) {
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
-    blindTesterActive = isBlindTesterSystemPrompt(event.systemPrompt);
+    const effectiveSystemPrompt = resolveEffectiveSystemPrompt(pi, event.systemPrompt);
+    blindTesterActive = isBlindTesterSystemPrompt(effectiveSystemPrompt);
     const isUserTurn =
       ("messageType" in event ? event.messageType === "user" : "prompt" in event) &&
       "prompt" in event &&
@@ -392,7 +418,8 @@ export default function requiredSkillRouter(pi: ExtensionAPI) {
   });
 
   pi.on("tool_call", async (event, ctx) => {
-    const effectiveBlindTester = blindTesterActive || isBlindTesterSystemPrompt(ctx?.getSystemPrompt?.() ?? "");
+    const effectiveSystemPrompt = resolveEffectiveSystemPrompt(pi, ctx?.getSystemPrompt?.() ?? "");
+    const effectiveBlindTester = blindTesterActive || isBlindTesterSystemPrompt(effectiveSystemPrompt);
     if (effectiveBlindTester) {
       const blindVerdict = shouldBlockBlindTesterToolCall(event.toolName, event.input);
       if (blindVerdict.block) {

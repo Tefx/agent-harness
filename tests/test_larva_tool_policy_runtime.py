@@ -22,6 +22,7 @@ def test_tool_policy_and_gateway_boundary_in_real_larva(tmp_path, node, larva_ex
         "source-reader": pi_runtime_policy({"allow": ["read", "grep"]}),
         "writer": pi_runtime_policy({"allow": ["read", "write", "edit", "bash", "grep"]}),
         "deny-reader": pi_runtime_policy({"deny": ["write", "edit", "apply_patch", "multiedit"]}),
+        "mcp-only": pi_runtime_policy({"allow": ["mcp__demo__lookup"]}),
     }
     current = load_configuration(ROOT, None).tools["personas"]
     policies["gate"] = current["gate-reviewer"]
@@ -44,7 +45,8 @@ const mod = await import(pathToFileURL(process.env.LARVA_EXTENSION_PATH).href);
 const docReads = ["toc", "read", "read_many", "find"].map(x => `mcp__invar__invar_doc_${x}`);
 const docWrites = ["replace", "insert", "delete"].map(x => `mcp__invar__invar_doc_${x}`);
 const baseline = ["read", "write", "edit", "bash", "grep", "webfetch", "apply_patch", "multiedit",
-  "codemode", "tool_search", "mcp", "mcpScript", "mcp__invar", "nunc_memory_read", "nunc_memory_patch", ...docReads, ...docWrites];
+  "codemode", "tool_search", "mcp", "mcpScript", "mcp__invar", "mcp__demo__lookup", "mcp__demo__mutate",
+  "nunc_memory_read", "nunc_memory_patch", ...docReads, ...docWrites];
 const ctx = {
   env: {
     HOME: process.env.FIXTURE_HOME,
@@ -88,7 +90,17 @@ for (const id of ["reader", "source-reader", "writer", "deny-reader", "gate"]) {
     assert.equal(mod.decideToolCall(name).action, ["deny-reader", "gate"].includes(id) ? "allow" : "deny");
   }
 }
-console.log("PASS: actual Larva activation/target gate across five role surfaces");
+const mcpOnlyResult = await mod.commitPersona("mcp-only", ctx, pi);
+assert.equal(mcpOnlyResult.ok, true, JSON.stringify(mcpOnlyResult));
+assert.equal(mod.decideToolCall("mcp__demo__lookup").action, "allow");
+assert.equal(mod.decideToolCall("tool_search").action, "allow");
+assert.equal(mod.decideToolCall("nunc_memory_read").action, "allow");
+assert.equal(mod.decideToolCall("nunc_memory_patch").action, "allow");
+for (const denied of ["read", "write", "bash", "codemode", "mcp__demo__mutate", ...docReads, ...docWrites]) {
+  assert.equal(active.includes(denied), false, `mcp-only should hide ${denied}`);
+  assert.equal(mod.decideToolCall(denied).action, "deny", `mcp-only should deny ${denied}`);
+}
+console.log("PASS: actual Larva activation/target gate across six role surfaces");
 '''
     result = subprocess.run(
         [node, "--experimental-strip-types", "--input-type=module", "-e", script],

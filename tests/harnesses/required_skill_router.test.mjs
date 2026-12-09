@@ -221,3 +221,30 @@ test("inline /skill:name expansion satisfies loaded state without self-locking o
   );
   assert.equal((await handlers.get("tool_call")({ toolName: "edit", input: { path: "src/bar.ts" } }, ctx))?.block, true);
 });
+
+test("required-skill-router detects blind-tester via larva:resolve-system-prompt:v1 without duplicating persona text", async () => {
+  const handlers = new Map();
+  const resolvedPersonaPrompt =
+    "Base\n<!-- larva-spec: blind-tester@sha256:abcdef0123456789 -->\n# Blind Tester";
+  router({
+    on: (name, handler) => handlers.set(name, handler),
+    registerCommand() {},
+    events: {
+      emit(channel, payload) {
+        if (channel === "larva:resolve-system-prompt:v1" && payload?.scope === "main" && typeof payload.systemPrompt === "string") {
+          payload.reply({ status: "ok", systemPrompt: resolvedPersonaPrompt });
+        }
+      },
+    },
+  });
+  const ctx = { getSystemPrompt: () => "Plain base prompt", sessionManager: { getBranch: () => [] } };
+  const turn = await handlers.get("before_agent_start")(
+    { messageType: "user", prompt: "[REQUIRES_SKILL: dse-closure] Verify CLI", systemPrompt: "Plain base prompt" },
+    ctx,
+  );
+  assert.ok(turn?.systemPrompt.includes("<required_skill_protocol>"));
+  assert.equal(turn.systemPrompt.includes("<!-- larva-spec: blind-tester@"), false);
+  const blocked = await handlers.get("tool_call")({ toolName: "read", input: { path: "src/secret.ts" } }, ctx);
+  assert.equal(blocked?.block, true);
+  assert.match(blocked.reason, /blind-tester/);
+});

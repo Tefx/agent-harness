@@ -311,7 +311,9 @@ def test_tool_policy_invar_write_deny_and_nunc_memory_retention() -> None:
         {"allow": [" read "]},
         {"allow": ["Read"]},
         {"allow": ["codemode"]},
-        {"allow": ["mcp__invar__invar_doc_read"]},
+        {"allow": ["mcp__"]},
+        {"allow": ["mcp__demo__"]},
+        {"allow": ["mcp__demo__a*b"]},
         {"deny": [" Write "]},
     ],
 )
@@ -571,3 +573,147 @@ def test_scalar_entries_normalize_before_overlay_merge_and_admit_direct_model_id
     assert config.active["mapped-base"].spec["model"] == "openrouter/anthropic/claude-sonnet-4"
     assert config.thinking["personas"]["mapped-base"] == "high"
     assert config.active["direct-scalar"].spec["model"] == "provider/direct-scalar"
+
+
+def test_mcp_only_allowlist_omits_codemode_and_sets_none_capabilities() -> None:
+    source = {"allow": ["mcp__demo__lookup", "mcp__demo__search"]}
+    parsed = module._tool_policy(source, "liaison")
+    assert parsed == source
+    assert module._capabilities(parsed) == {"filesystem": "none", "shell": "none"}
+    assert module.pi_runtime_policy(parsed) == {
+        "allow": [
+            "mcp__demo__lookup",
+            "mcp__demo__search",
+            "tool_search",
+            "nunc_memory_read",
+            "nunc_memory_patch",
+        ]
+    }
+
+
+def test_overlay_persona_host_gating_and_symmetric_pruning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _write_fixture_repo(tmp_path / "repo")
+    overlay = tmp_path / "overlay"
+    (overlay / "agents").mkdir(parents=True)
+    (overlay / "agents.overlay.yaml").write_text(
+        "agents:\n"
+        "  liaison:\n"
+        "    model: fast\n"
+        "    thinking: low\n"
+        "    hosts: [workstation-a]\n"
+    )
+    (overlay / "agents/liaison.md").write_text(
+        "---\n"
+        "description: Host-gated liaison persona.\n"
+        "can_spawn: false\n"
+        "tools:\n"
+        "  allow:\n"
+        "    - mcp__demo__lookup\n"
+        "---\n"
+        "Liaison prompt.\n"
+    )
+
+    # Active on matching host, excluded on other/unset hosts without leaking host state
+    cfg_a = module.load_configuration(repo, overlay, host_id="workstation-a")
+    assert set(cfg_a.active) == {"example", "liaison"}
+    assert cfg_a.excluded == frozenset()
+    assert cfg_a.active["liaison"].spec["capabilities"] == {"filesystem": "none", "shell": "none"}
+    assert "codemode" not in cfg_a.tools["personas"]["liaison"]["allow"]
+
+    cfg_b = module.load_configuration(repo, overlay, host_id="workstation-b")
+    assert set(cfg_b.active) == {"example"}
+    assert cfg_b.excluded == frozenset({"liaison"})
+    assert "liaison" not in cfg_b.thinking["personas"]
+    assert "liaison" not in cfg_b.tools["personas"]
+
+    cfg_none = module.load_configuration(repo, overlay)
+    assert cfg_none.excluded == frozenset({"liaison"})
+
+    # Cold-start --check and --prune catch host-excluded persona even before managed ledger exists
+    ledger = tmp_path / "larva/.managed-personas.json"
+    registered = {
+        "example": dict(cfg_b.active["example"].spec),
+        "liaison": dict(cfg_a.active["liaison"].spec),
+        "third-party": {"id": "third-party"},
+    }
+    variants = {"example": ("default", ["default"]), "liaison": ("default", ["default"])}
+
+    class FakeRegistry(module.Registry):
+        def request(self, *args: str):
+            if args == ("list",):
+                return [{"id": k} for k in registered]
+            if args == ("export", "--all"):
+                return list(registered.values())
+            if args[:2] == ("variant", "list"):
+                active, names = variants[args[2]]
+                return {"active": active, "variants": names}
+            if args[0] == "register":
+                return {"id": "ok"}
+            if args[:2] == ("variant", "activate"):
+                return {"active": args[3]}
+            if args[0] == "delete":
+                registered.pop(args[1], None)
+                return {"deleted": args[1]}
+            raise AssertionError(args)
+
+    reg = FakeRegistry(["larva"], managed_state_path=ledger)
+    with pytest.raises(RuntimeError, match="retired persona: liaison"):
+        reg.check(cfg_b)
+
+    reg.sync(cfg_b, prune=True)
+    assert "liaison" not in registered
+    assert "third-party" in registered
+    assert json.loads(ledger.read_text())["personas"] == ["example"]
+
+    # Syncing with overlay active records liaison in ledger; removing overlay later prunes liaison cleanly
+    registered["liaison"] = dict(cfg_a.active["liaison"].spec)
+    reg.sync(cfg_a, prune=True)
+    assert json.loads(ledger.read_text())["personas"] == ["example", "liaison"]
+
+    cfg_core = module.load_configuration(repo, None)
+    assert cfg_core.excluded == frozenset()
+    with pytest.raises(RuntimeError, match="retired persona: liaison"):
+        reg.check(cfg_core)
+    reg.sync(cfg_core, prune=True)
+    assert "liaison" not in registered
+    assert "third-party" in registered
+    assert json.loads(ledger.read_text())["personas"] == ["example"]
+
+    # resolve_host_id precedence and fail-closed validation
+    pi_dir = tmp_path / "pi"
+    pi_dir.mkdir()
+    monkeypatch.delenv("HARNESS_HOST_ID", raising=False)
+    assert module.resolve_host_id(pi_dir) is None
+    (pi_dir / ".host-id").write_text("workstation-a\n")
+    assert module.resolve_host_id(pi_dir) == "workstation-a"
+    monkeypatch.setenv("HARNESS_HOST_ID", "workstation-b")
+    assert module.resolve_host_id(pi_dir) == "workstation-b"
+    monkeypatch.setenv("HARNESS_HOST_ID", "bad host id!")
+    with pytest.raises(ValueError, match="Invalid HARNESS_HOST_ID"):
+        module.resolve_host_id(pi_dir)
+
+
+@pytest.mark.parametrize(
+    "hosts_yaml",
+    [
+        "hosts: workstation-a\n",
+        "hosts: []\n",
+        "hosts: ['bad host!']\n",
+    ],
+)
+def test_malformed_hosts_filter_fails_closed(tmp_path: Path, hosts_yaml: str) -> None:
+    repo = _write_fixture_repo(
+        tmp_path / "repo",
+        agents_yaml=(
+            "thinking: medium\n"
+            "agents:\n"
+            "  example:\n"
+            "    model: fast\n"
+            f"    {hosts_yaml}"
+        ),
+    )
+    with pytest.raises(ValueError, match="Invalid hosts filter"):
+        module.load_configuration(repo, None)
+

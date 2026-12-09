@@ -24,7 +24,7 @@ if not __package__:
 
 from scripts.sync_larva import (
     ROOT, _atomic_replace_file, add_overlay_flags, json_bytes, load_configuration,
-    merge_mappings, render_policies, resolve_overlay,
+    merge_mappings, render_policies, resolve_host_id, resolve_overlay,
 )
 
 SETTINGS_UNION = frozenset({"packages", "enabledModels", "defaultTools"})
@@ -186,7 +186,14 @@ def _build_mcp(root: Path, overlay: Path | None, home: Path, pi_dir: Path) -> di
     return {**merged, "mcpServers": convert_mcp_servers_to_pi(servers)}
 
 
-def render(root: Path, overlay: Path | None, home: Path, pi_dir: Path) -> Path:
+def render(
+    root: Path,
+    overlay: Path | None,
+    home: Path,
+    pi_dir: Path,
+    *,
+    host_id: str | None = None,
+) -> Path:
     pi_source = root / "pi"
     output = root / ".build/pi"
     extra = overlay / "AGENTS.local.md" if overlay else None
@@ -204,7 +211,8 @@ def render(root: Path, overlay: Path | None, home: Path, pi_dir: Path) -> Path:
     models = merge_mappings(read_json(pi_source / "profile/models.base.json"),
                             _read_overlay(overlay, "pi/models.overlay.json"), models_by_id=True)
     mcp = _build_mcp(root, overlay, home, pi_dir)
-    config = load_configuration(root, overlay)
+    effective_host_id = host_id if host_id is not None else resolve_host_id(pi_dir)
+    config = load_configuration(root, overlay, host_id=effective_host_id)
     larva = {}
     for name in LARVA_CONFIGS:
         path = pi_source / "larva" / f"{name}.json"

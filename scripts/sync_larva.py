@@ -25,7 +25,9 @@ from pi.scripts.vectl_plan_mutation_admission import (
 )
 
 PERSONA_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+HOST_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
 MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]*(?:/[a-zA-Z0-9][a-zA-Z0-9._:+@-]*)+")
+MCP_ALLOW_TOOL = re.compile(r"mcp__[a-z0-9][a-z0-9_-]*__[a-z0-9][a-z0-9_.-]*(?:\*)?")
 THINKING_LEVELS = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
 READ_TOOLS = {"read", "glob", "find", "grep", "ls"}
 FILESYSTEM_WRITE_TOOLS = {"apply_patch", "edit", "multiedit", "write"}
@@ -142,6 +144,34 @@ def _level(value: Any, label: str) -> str:
     return value
 
 
+def resolve_host_id(pi_dir: Path | None = None) -> str | None:
+    """Resolve the optional host identifier from HARNESS_HOST_ID or <pi_dir>/.host-id."""
+    env_value = os.environ.get("HARNESS_HOST_ID")
+    if env_value is not None:
+        cleaned = env_value.strip()
+        if not cleaned or not HOST_ID.fullmatch(cleaned):
+            raise ValueError(f"Invalid HARNESS_HOST_ID: {env_value!r}")
+        return cleaned
+    if pi_dir is None:
+        return None
+    marker = pi_dir / ".host-id"
+    if marker.is_symlink():
+        raise ValueError(f"Refusing to read symlinked host ID file: {marker}")
+    if not marker.exists():
+        return None
+    if not marker.is_file():
+        raise ValueError(f"Host ID marker must be a regular file: {marker}")
+    raw = marker.read_text(encoding="utf-8")
+    cleaned = raw.strip()
+    if not cleaned or "\n" in cleaned or not HOST_ID.fullmatch(cleaned):
+        raise ValueError(f"Invalid host ID in {marker}: {raw!r}")
+    return cleaned
+
+
+def managed_personas_path(home: Path | None = None) -> Path:
+    return (home or Path.home()) / ".pi/larva/.managed-personas.json"
+
+
 def _tool_policy(value: Any, label: str) -> dict[str, list[str]]:
     policy = _mapping(value, label)
     if set(policy) not in ({"allow"}, {"deny"}):
@@ -151,16 +181,25 @@ def _tool_policy(value: Any, label: str) -> dict[str, list[str]]:
         isinstance(name, str) and name and name == name.strip().lower() for name in tools
     ):
         raise ValueError(f"{label}.{mode} must be a non-empty list of tool names")
-    if mode == "allow" and not set(tools) <= PORTABLE_ALLOW_TOOLS:
-        raise ValueError(f"{label} names unsupported portable tools: {sorted(set(tools) - PORTABLE_ALLOW_TOOLS)}")
+    if mode == "allow":
+        unsupported = sorted(
+            name for name in tools
+            if name not in PORTABLE_ALLOW_TOOLS and not MCP_ALLOW_TOOL.fullmatch(name)
+        )
+        if unsupported:
+            raise ValueError(f"{label} names unsupported portable tools: {unsupported}")
     return {mode: list(dict.fromkeys(tools))}
 
 
 def pi_runtime_policy(policy: dict[str, list[str]]) -> dict[str, list[str]]:
     if "allow" in policy:
-        return {"allow": list(dict.fromkeys([
-            *policy["allow"], "codemode", "tool_search", *NUNC_MEMORY_TOOLS,
-        ]))}
+        caps = _capabilities(policy)
+        injected = (
+            ("tool_search", *NUNC_MEMORY_TOOLS)
+            if caps["filesystem"] == "none" and caps["shell"] == "none"
+            else ("codemode", "tool_search", *NUNC_MEMORY_TOOLS)
+        )
+        return {"allow": list(dict.fromkeys([*policy["allow"], *injected]))}
     deny = [name for name in policy["deny"] if name not in NUNC_MEMORY_TOOLS]
     for i, name in enumerate(deny):
         for prefix in ("invar", "vectl"):
@@ -197,9 +236,35 @@ class Configuration:
     active: dict[str, Persona]
     thinking: dict[str, Any]
     tools: dict[str, Any]
+    excluded: frozenset[str] = frozenset()
 
 
-def load_configuration(root: Path, overlay: Path | None) -> Configuration:
+def _persona_hosts(value: Any, label: str) -> list[str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list) or not value or not all(
+        isinstance(entry, str) and HOST_ID.fullmatch(entry) for entry in value
+    ):
+        raise ValueError(f"Invalid hosts filter for {label}: {value!r}")
+    return list(dict.fromkeys(value))
+
+
+def _resolve_persona_file(root: Path, overlay: Path | None, name: str) -> Path:
+    if overlay is not None:
+        candidate = overlay / "agents" / f"{name}.md"
+        if candidate.is_file():
+            return candidate
+    return root / "agents" / f"{name}.md"
+
+
+def load_configuration(
+    root: Path,
+    overlay: Path | None,
+    *,
+    host_id: str | None = None,
+) -> Configuration:
+    if host_id is not None and not HOST_ID.fullmatch(host_id):
+        raise ValueError(f"Invalid host ID: {host_id!r}")
     source = _merged_yaml(root, overlay, "agents")
     models = _merged_yaml(root, overlay, "models")
     if "default" not in models or any(
@@ -212,11 +277,16 @@ def load_configuration(root: Path, overlay: Path | None) -> Configuration:
         raise ValueError("Active personas must be non-empty and disjoint from externally managed personas")
     default = _level(source.get("thinking"), "agents.yaml")
     active: dict[str, Persona] = {}
+    excluded: set[str] = set()
     thinking: dict[str, str] = {}
     tools: dict[str, dict[str, list[str]]] = {}
     for persona_id, entry in agents.items():
         ident = _identifier(persona_id, "persona ID")
         config = _mapping(entry, ident)
+        hosts = _persona_hosts(config.get("hosts"), ident)
+        if hosts is not None and host_id not in hosts:
+            excluded.add(ident)
+            continue
         slot = config.get("model", "default")
         if not isinstance(slot, str):
             raise ValueError(f"Unknown model slot for {ident}: {slot!r}")
@@ -228,7 +298,7 @@ def load_configuration(root: Path, overlay: Path | None) -> Configuration:
             raise ValueError(f"Unknown model slot for {ident}: {slot!r}")
         variant = _identifier(config.get("variant", "default"), "variant")
         name = ident if variant == "default" else f"{ident}.{variant}"
-        text = (root / "agents" / f"{name}.md").read_text()
+        text = _resolve_persona_file(root, overlay, name).read_text()
         first, marker, remainder = text.partition("\n---\n")
         if not marker or not first.startswith("---\n"):
             raise ValueError(f"Missing YAML frontmatter: {name}.md")
@@ -245,6 +315,8 @@ def load_configuration(root: Path, overlay: Path | None) -> Configuration:
         })
         thinking[ident] = _level(config.get("thinking", default), ident)
         tools[ident] = pi_runtime_policy(policy)
+    if not active:
+        raise ValueError("Active personas must be non-empty after host filtering")
     for persona_id, entry in external.items():
         ident = _identifier(persona_id, "external persona ID")
         config = _mapping(entry, ident)
@@ -253,8 +325,12 @@ def load_configuration(root: Path, overlay: Path | None) -> Configuration:
             raise ValueError(f"Invalid externally managed persona: {ident}")
         thinking[ident] = _level(config["thinking"], ident)
         tools[ident] = pi_runtime_policy(_tool_policy(config["tool_policy"], ident))
-    return Configuration(active, {"schema_version": 1, "default": default, "personas": thinking},
-                         {"personas": tools})
+    return Configuration(
+        active,
+        {"schema_version": 1, "default": default, "personas": thinking},
+        {"personas": tools},
+        excluded=frozenset(excluded),
+    )
 
 
 def _atomic_replace_file(dest: Path, content: bytes, mode: int = 0o600) -> None:
@@ -305,8 +381,34 @@ def _larva_command() -> list[str]:
 
 
 class Registry:
-    def __init__(self, command: list[str]) -> None:
+    def __init__(self, command: list[str], *, managed_state_path: Path | None = None) -> None:
         self.command = command
+        self.managed_state_path = managed_state_path
+
+    def _prior_managed(self) -> set[str]:
+        path = self.managed_state_path
+        if path is None or not path.exists():
+            return set()
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Managed persona ledger must be a regular file: {path}")
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError(f"Invalid managed persona ledger: {path}")
+        personas = raw.get("personas", [])
+        if not isinstance(personas, list) or not all(
+            isinstance(name, str) and PERSONA_ID.fullmatch(name) for name in personas
+        ):
+            raise ValueError(f"Invalid personas list in managed persona ledger: {path}")
+        return set(personas)
+
+    def _write_managed(self, config: Configuration) -> None:
+        if self.managed_state_path is None:
+            return
+        _atomic_replace_file(
+            self.managed_state_path,
+            json_bytes({"schema_version": 1, "personas": sorted(config.active)}),
+            0o644,
+        )
 
     def request(self, *args: str) -> Any:
         result = subprocess.run([*self.command, *args, "--json"], capture_output=True, text=True)
@@ -361,7 +463,8 @@ class Registry:
 
     def retired(self, config: Configuration) -> list[str]:
         registered = self.indexed("list")
-        return sorted((KNOWN_RETIRED_HARNESS_IDS & registered.keys()) - config.tools["personas"].keys())
+        candidates = KNOWN_RETIRED_HARNESS_IDS | self._prior_managed() | set(config.excluded)
+        return sorted((candidates & registered.keys()) - config.tools["personas"].keys())
 
     def sync(self, config: Configuration, *, prune: bool) -> None:
         existing = self.indexed("export", "--all")
@@ -377,6 +480,7 @@ class Registry:
             for ident in self.retired(config):
                 self.request("delete", ident)
             self.check(config)
+        self._write_managed(config)
 
     def check(self, config: Configuration) -> None:
         issues = [f"retired persona: {ident}" for ident in self.retired(config)]
@@ -399,6 +503,7 @@ class Registry:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     add_overlay_flags(parser)
+    parser.add_argument("--host-id", help="override host identifier (default: HARNESS_HOST_ID or <pi_dir>/.host-id)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="check registry parity without changing it")
     mode.add_argument("--prune", action="store_true", help="prune retired harness IDs and inactive harness variants")
@@ -407,13 +512,16 @@ def main() -> None:
     args = parser.parse_args()
     try:
         overlay = resolve_overlay(ROOT, args.overlay, args.no_overlay)
-        config = load_configuration(ROOT, overlay)
+        home = Path.home()
+        pi_dir = Path(os.path.abspath(Path(os.environ.get("PI_CODING_AGENT_DIR") or home / ".pi/agent")))
+        host_id = args.host_id if args.host_id is not None else resolve_host_id(pi_dir)
+        config = load_configuration(ROOT, overlay, host_id=host_id)
         policy_dir = args.write_policies or args.check_policies
         if policy_dir is not None:
             render_policies(config, policy_dir, check=args.check_policies is not None)
             print(f"Policies: {len(config.active)} active personas")
             return
-        registry = Registry(_larva_command())
+        registry = Registry(_larva_command(), managed_state_path=managed_personas_path(home))
         if args.check:
             registry.check(config)
         else:
