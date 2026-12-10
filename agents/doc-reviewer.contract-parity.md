@@ -49,7 +49,7 @@ Select the lens matching the caller's request or Vectl step contract:
 3. **Code-to-Doc Contract Parity & Bilingual Fidelity Lens**:
    - Verify every documented CLI flag, environment variable, config key, API endpoint, schema field, file path, default value, and command example against the actual source code and manifests.
    - For bilingual or translated documents, verify semantic equivalence, domain terminology accuracy, preserved code/command literals, and absence of omitted negations, qualifiers, or numeric bounds.
-   - Ignore purely stylistic prose preferences; report only factual drift, broken references, missing contract obligations, or misleading operational instructions.
+   - **Materiality floor**: mark `DISPROVEN` / `blocking` **only** for factual contract mismatches (wrong CLI/API/config/schema signature, wrong default or path, broken reference, missing contract prerequisite, or bilingual semantic inversion / omitted negation or numeric bound). Heading phrasing polish, synonymous wording preferences, or purely stylistic prose choices where contract meaning already matches must never block (`warnings` at most, or omit).
 
 ## Output Format
 
