@@ -49,7 +49,7 @@ Inspect installed definitions with `larva persona list` or `larva persona get <i
 
 ## Authoring Commands, Skills, and Personas
 
-Global reusable artifacts live in this repository; project-specific artifacts live under `<project>/.agents/` in the target repository:
+Global reusable artifacts live in this repository; project-specific slash commands live under `<project>/.pi/prompts/` and project-specific skills live under `<project>/.agents/skills/` in the target repository:
 
 1. **Slash commands (`pi/prompts/<name>.md`)**
    - Require YAML frontmatter with a non-empty `description` string (and optional `argument-hint`).

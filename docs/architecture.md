@@ -22,7 +22,7 @@ Not every part of an agent stack carries equal weight. The harness is organized 
 
 ## 1. Engineering Laws & Analytical Lenses
 
-> **Components**: `pi/AGENTS.md`, `skills/contract-and-simplicity/`, `skills/dse-closure/`
+> **Components**: `pi/AGENTS.md`, `skills/contract-and-simplicity/`, `skills/dse-closure/`, `skills/system-rewrite/`
 
 Even in a single session with a single model, code quality depends above all on what invariants the agent checks before writing or agreeing. Rather than prescribing step-by-step SOPs, `pi/AGENTS.md` establishes four baseline laws:
 

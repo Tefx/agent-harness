@@ -2,7 +2,7 @@
 description: Audit uncommitted diffs, latest substantive commits, or in-session patch proposals across their 1-hop DSE subgraph
 argument-hint: "[optional: base..head, commit, path, or prior proposal] [optional: fix]"
 ---
-Load and execute the `dse-closure` skill (`~/.pi/agent/skills/dse-closure/SKILL.md`) for incremental delta or proposal review on: ${@:-the active working-tree diff or, when clean, the latest substantive commit batch in read-only mode}.
+Load and execute the `dse-closure` skill (`~/.pi/agent/skills/dse-closure/SKILL.md`) for incremental delta or proposal review on: ${@:-the active working-tree diff or, when clean, the single latest substantive commit in read-only mode}.
 
 1. **Three-Tier Seed Resolution ($\Delta F$) & Full-Unit Reading (Step 1)**:
    - *Explicit target*: When arguments name a commit/range (`base..head`), path, external session edit, or prior in-session conclusion/patch proposal, evaluate that exact seed without rubber-stamping prior conclusions.
