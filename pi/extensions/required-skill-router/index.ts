@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { isAbsolute, resolve as resolvePath } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 type SkillTag = {
@@ -24,6 +26,10 @@ const LARVA_RESOLVE_SYSTEM_PROMPT_EVENT = "larva:resolve-system-prompt:v1";
 const LARVA_GET_RUNTIME_STATE_EVENT = "larva:get-runtime-state:v1";
 const BLIND_ALLOWED_DOC_EXT_RE = /\.(?:md|mdx|rst|txt|json|yaml|yml|toml|proto|graphql|sql|d\.ts|h|hpp)$/i;
 const SKILL_EXPANSION_PREFIX_RE = /^<skill\s+name="([^"]+)"\s+location="([^"]+)">\r?\n[\s\S]*?\r?\n<\/skill>(?:\r?\n\r?\n([\s\S]*))?$/;
+const CODEGRAPH_EXPLORE_TOOL_RE = /^(?:mcp__[a-z0-9_-]+__)?codegraph_explore$/i;
+const CODEMODE_CODEGRAPH_NO_PROJECT_RE = /\btools\.(?:mcp__[a-z0-9_-]+__)?codegraph_explore\s*\(\s*\{(?![^}]*\bprojectPath\s*:)/;
+const PATCH_STAMPED_NEW_TEST_FILE_RE =
+  /(?:^|[_.-])(?:(?:wave|phase|step|hotfix|bugfix|gate|pr|issue)[_-]?\d*[_.-]+(?:closure|audit|hardening|remediation|regression|fixes)|r\d+[_.-]+(?:closure|audit|hardening|remediation|regression|fixes)|(?:closure|remediation|hardening)[_.-]+(?:test|tests|spec))\b/i;
 
 export function resolveEffectiveSystemPrompt(
   pi: { events?: { emit?: (channel: string, data: unknown) => void } } | undefined,
@@ -166,6 +172,81 @@ export function shouldBlockBlindTesterToolCall(toolName: string, input: unknown)
         return {
           block: true,
           reason: `Blocked by blind-tester (Gamma_5) information barrier: codemode ${subTool} on ${subPath} is forbidden.`,
+        };
+      }
+    }
+  }
+  return { block: false };
+}
+
+function isNewPatchStampedTestWrite(rawPath: string, cwd?: string): boolean {
+  const norm = String(rawPath || "").trim().replace(/\\/g, "/");
+  if (!norm) return false;
+  if (norm.startsWith("/tmp/") || norm.startsWith("/private/tmp/") || norm.startsWith("/var/folders/")) {
+    return false;
+  }
+  const resolved = isAbsolute(norm) ? norm : resolvePath(cwd || process.cwd(), norm);
+  if (existsSync(resolved)) {
+    return false;
+  }
+  const low = norm.toLowerCase();
+  const base = low.split("/").pop() || "";
+  const inTestTree =
+    low.startsWith("tests/") ||
+    low.startsWith("test/") ||
+    low.startsWith("e2e/") ||
+    low.includes("/tests/") ||
+    low.includes("/test/") ||
+    low.includes("/e2e/") ||
+    base.startsWith("test_") ||
+    base.includes(".test.") ||
+    base.includes("_test.") ||
+    base.includes(".spec.");
+  if (!inTestTree) return false;
+  return PATCH_STAMPED_NEW_TEST_FILE_RE.test(base);
+}
+
+export function shouldBlockUniversalToolAdmission(
+  toolName: string,
+  input: unknown,
+  cwd?: string,
+): { block: boolean; reason?: string } {
+  const record = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  if (CODEGRAPH_EXPLORE_TOOL_RE.test(toolName)) {
+    const projectPath = typeof record.projectPath === "string" ? record.projectPath.trim() : "";
+    if (!projectPath || !isAbsolute(projectPath)) {
+      return {
+        block: true,
+        reason:
+          "codegraph_explore requires an explicit absolute projectPath (e.g. the repository or worktree root) so multi-project gateways resolve the intended index.",
+      };
+    }
+    return { block: false };
+  }
+  if (toolName === "write") {
+    const rawPath = String(record.path ?? "");
+    if (isNewPatchStampedTestWrite(rawPath, cwd)) {
+      return {
+        block: true,
+        reason: `Refusing to create patch-stamped grab-bag test file ${rawPath}; extend or parameterize the module's authoritative domain test file instead.`,
+      };
+    }
+    return { block: false };
+  }
+  if (toolName === "codemode") {
+    const code = String(record.code ?? "");
+    if (CODEMODE_CODEGRAPH_NO_PROJECT_RE.test(code)) {
+      return {
+        block: true,
+        reason: "codegraph_explore inside codemode requires an explicit absolute projectPath.",
+      };
+    }
+    for (const match of code.matchAll(/\btools\.write\s*\(\s*\{[^}]*\bpath\s*:\s*["'`]([^"'`]+)["'`]/g)) {
+      const subPath = match[1] ?? "";
+      if (isNewPatchStampedTestWrite(subPath, cwd)) {
+        return {
+          block: true,
+          reason: `Refusing to create patch-stamped grab-bag test file ${subPath} inside codemode; extend the module's authoritative domain test file instead.`,
         };
       }
     }
@@ -461,6 +542,14 @@ export default function requiredSkillRouter(pi: ExtensionAPI) {
       if (blindVerdict.block) {
         return { block: true, reason: blindVerdict.reason ?? "Blocked by blind-tester information barrier." };
       }
+    }
+    const universalVerdict = shouldBlockUniversalToolAdmission(
+      event.toolName,
+      event.input,
+      (ctx as { cwd?: string } | undefined)?.cwd,
+    );
+    if (universalVerdict.block) {
+      return { block: true, reason: universalVerdict.reason ?? "Blocked by tool admission policy." };
     }
     if (activeRequiredSkills.size === 0) return;
 

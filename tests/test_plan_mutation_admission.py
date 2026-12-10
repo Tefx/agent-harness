@@ -805,33 +805,34 @@ def test_oversized_single_step_monolith_is_rejected_while_bounded_consolidate_an
         "project": "monolith-fixture",
         "phases": [{"id": "v1", "status": "pending", "steps": []}],
     }
-    twelve_files = [f"src/mod_{i}.py" for i in range(12)] + ["tests/test_mod.py", "docs/SPEC.md"]
-    thirteen_files = [f"src/mod_{i}.py" for i in range(13)]
+    eighteen_files = [f"src/mod_{i}.py" for i in range(18)] + ["tests/test_mod.py", "docs/SPEC.md"]
+    nineteen_files = [f"src/mod_{i}.py" for i in range(19)]
 
-    bounded_12 = yaml.safe_load(yaml.safe_dump(base))
-    bounded_12["phases"][0]["steps"] = [
+    bounded_18 = yaml.safe_load(yaml.safe_dump(base))
+    bounded_18["phases"][0]["steps"] = [
         {
             "id": "v1.impl",
             "status": "pending",
             "agent": "software-engineer",
-            "description": f"step_type: implementation\nrepo_change_policy: modifies_repo\nallowed_paths: {json.dumps(twelve_files)}",
+            "description": f"step_type: implementation\nrepo_change_policy: modifies_repo\nallowed_paths: {json.dumps(eighteen_files)}",
         }
     ]
-    _, verdict_12, _, _, _ = _run_adapter(tmp_path, base, bounded_12)
-    assert verdict_12["decision"] == "approve", verdict_12
+    _, verdict_18, _, _, _ = _run_adapter(tmp_path, base, bounded_18)
+    assert verdict_18["decision"] == "approve", verdict_18
 
-    monolith_13 = yaml.safe_load(yaml.safe_dump(base))
-    monolith_13["phases"][0]["steps"] = [
+    monolith_19 = yaml.safe_load(yaml.safe_dump(base))
+    monolith_19["phases"][0]["steps"] = [
         {
             "id": "v1.monolith",
             "status": "pending",
             "agent": "software-engineer",
-            "description": f"step_type: implementation\nrepo_change_policy: modifies_repo\nallowed_paths: {json.dumps(thirteen_files)}",
+            "description": f"step_type: implementation\nrepo_change_policy: modifies_repo\nallowed_paths: {json.dumps(nineteen_files)}",
         }
     ]
-    _, verdict_13, _, _, _ = _run_adapter(tmp_path, base, monolith_13)
-    assert verdict_13["decision"] == "reject"
-    assert "declares 13 (> 12) concrete mutable production files" in verdict_13["reason"]
+    _, verdict_19, _, _, _ = _run_adapter(tmp_path, base, monolith_19)
+    assert verdict_19["decision"] == "reject"
+    assert "declares 19 (> 18) concrete mutable production files" in verdict_19["reason"]
+    assert "<= 6 mutable production files" not in verdict_19["reason"]
 
     # Post-merge consolidation / packaging steps remain exempt for broad caller-import sweeps.
     consolidate_cand = yaml.safe_load(yaml.safe_dump(base))
@@ -840,7 +841,7 @@ def test_oversized_single_step_monolith_is_rejected_while_bounded_consolidate_an
             "id": "v1.consolidate",
             "status": "pending",
             "agent": "software-engineer",
-            "description": f"step_type: implementation\nrepo_change_policy: modifies_repo\nallowed_paths: {json.dumps(thirteen_files)}",
+            "description": f"step_type: implementation\nrepo_change_policy: modifies_repo\nallowed_paths: {json.dumps(nineteen_files)}",
         }
     ]
     _, verdict_cons, _, _, _ = _run_adapter(tmp_path, base, consolidate_cand)
@@ -848,17 +849,91 @@ def test_oversized_single_step_monolith_is_rejected_while_bounded_consolidate_an
 
     # Existing over-limit step in base is grandfathered for shrink/rename without deadlocking,
     # unless expanded further.
-    shrunk = yaml.safe_load(yaml.safe_dump(monolith_13))
+    shrunk = yaml.safe_load(yaml.safe_dump(monolith_19))
     shrunk["phases"][0]["steps"][0]["name"] = "Shrinking legacy monolith"
-    _, verdict_grand, _, _, _ = _run_adapter(tmp_path, monolith_13, shrunk)
+    _, verdict_grand, _, _, _ = _run_adapter(tmp_path, monolith_19, shrunk)
     assert verdict_grand["decision"] == "approve", verdict_grand
 
-    expanded = yaml.safe_load(yaml.safe_dump(monolith_13))
+    expanded = yaml.safe_load(yaml.safe_dump(monolith_19))
     expanded["phases"][0]["steps"][0]["description"] = (
-        f"step_type: implementation\nrepo_change_policy: modifies_repo\nallowed_paths: {json.dumps([*thirteen_files, 'src/mod_13.py'])}"
+        f"step_type: implementation\nrepo_change_policy: modifies_repo\nallowed_paths: {json.dumps([*nineteen_files, 'src/mod_19.py'])}"
     )
-    _, verdict_exp, _, _, _ = _run_adapter(tmp_path, monolith_13, expanded)
+    _, verdict_exp, _, _, _ = _run_adapter(tmp_path, monolith_19, expanded)
     assert verdict_exp["decision"] == "reject"
+
+
+def test_deep_upfront_phase_allows_honest_post_gate_repairs_and_rejects_backward_frontier_bypass(
+    tmp_path: Path,
+) -> None:
+    # A deep upfront multi-wave phase (14 serial writable steps before gate) may still append
+    # honest post-gate repair waves up to _MAX_POST_GATE_REPAIR_DEPTH (previously blocked at 14 + 7 = 21 > 20).
+    upfront_steps: list[dict[str, object]] = []
+    prev: str | None = None
+    for idx in range(1, 15):
+        sid = f"c1.m{idx}"
+        step: dict[str, object] = {
+            "id": sid,
+            "status": "done",
+            "agent": "software-engineer",
+            "description": _description(),
+        }
+        if prev is not None:
+            step["depends_on"] = [prev]
+        upfront_steps.append(step)
+        prev = sid
+    upfront_steps.append(
+        {"id": "c1.gate", "status": "pending", "agent": "gate-reviewer", "depends_on": [prev]}
+    )
+
+    for w in range(1, 9):
+        rid = f"c1.r{w}"
+        upfront_steps.append(
+            {
+                "id": rid,
+                "status": "done",
+                "agent": "senior-engineer",
+                "depends_on": [prev],
+                "description": _description(),
+            }
+        )
+        prev = rid
+
+    base = {
+        "version": 1,
+        "project": "deep-upfront-fixture",
+        "phases": [{"id": "c1", "status": "in_progress", "steps": upfront_steps}],
+    }
+
+    # Honest 9th post-gate repair wave (total chain depth 14 + 9 = 23, post-gate depth 9 <= 12) is approved.
+    honest_cand = yaml.safe_load(yaml.safe_dump(base))
+    honest_cand["phases"][0]["steps"].append(
+        {
+            "id": "c1.r9",
+            "status": "pending",
+            "agent": "senior-engineer",
+            "depends_on": ["c1.r8"],
+            "description": _description(),
+        }
+    )
+    honest_cand["phases"][0]["steps"][14]["depends_on"] = ["c1.r9"]
+    _, verdict_honest, _, _, _ = _run_adapter(tmp_path, base, honest_cand)
+    assert verdict_honest["decision"] == "approve", verdict_honest
+
+    # Backward-anchoring r9 to superseded c1.r3 to spoof post-gate repair depth is rejected.
+    spoof_cand = yaml.safe_load(yaml.safe_dump(base))
+    spoof_cand["phases"][0]["steps"].append(
+        {
+            "id": "c1.r9_spoof",
+            "status": "pending",
+            "agent": "senior-engineer",
+            "depends_on": ["c1.r3"],
+            "description": _description(),
+        }
+    )
+    _, verdict_spoof, _, _, _ = _run_adapter(tmp_path, base, spoof_cand)
+    assert verdict_spoof["decision"] == "reject"
+    assert "bypasses completed post-gate repair frontier" in verdict_spoof["reason"]
+    assert "c1.r8" in verdict_spoof["reason"]
 
 
 def test_post_gate_split_phase_outsourcing_is_rejected_while_prerequisite_and_followup_phases_pass(

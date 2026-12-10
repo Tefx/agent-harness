@@ -61,10 +61,9 @@ _RETIRED_PERSONAS = frozenset(
     }
 )
 _MAX_REASON_CODEPOINTS = 1024
-_MAX_PHASE_WRITABLE_CHAIN_DEPTH = 20
 _MAX_POST_GATE_REPAIR_DEPTH = 12
 _MAX_POST_GATE_REPAIR_STEPS = 24
-_MAX_STEP_CONCRETE_PROD_FILES = 12
+_MAX_STEP_CONCRETE_PROD_FILES = 18
 _CONSOLIDATION_STEP_ID_RE = re.compile(
     r"(?:^|[._-])(?:consolidat|packag|bundle|sync[_-]bundle|stage[_-]clean|release)",
     re.IGNORECASE,
@@ -453,6 +452,30 @@ def _post_gate_repair_indices(
     return repair_indices
 
 
+def _same_phase_ancestors(
+    phase_id: str, steps: list[dict[str, Any]]
+) -> dict[int, set[int]]:
+    refs = _phase_step_index_map(phase_id, steps)
+    direct: dict[int, set[int]] = {i: set() for i in range(len(steps))}
+    for idx, step in enumerate(steps):
+        raw_deps = step.get("depends_on")
+        if isinstance(raw_deps, list):
+            for dep in raw_deps:
+                if isinstance(dep, str) and (dep_idx := refs.get(dep)) is not None and dep_idx != idx:
+                    direct[idx].add(dep_idx)
+    ancestors: dict[int, set[int]] = {}
+    for i in range(len(steps)):
+        seen: set[int] = set()
+        stack = list(direct[i])
+        while stack:
+            cur = stack.pop()
+            if cur not in seen:
+                seen.add(cur)
+                stack.extend(direct[cur])
+        ancestors[i] = seen
+    return ancestors
+
+
 def _validate_phase_repair_fuse(
     phase_id: str,
     cand_phase: dict[str, Any],
@@ -495,7 +518,7 @@ def _validate_phase_repair_fuse(
 
     # Always validate candidate depends_on structure, acyclicity, per-step monolith bounds,
     # and disjoint concurrent production files.
-    cand_whole_depth = _writable_dag_depth(phase_id, cand_steps, strict_validation=True)
+    _writable_dag_depth(phase_id, cand_steps, strict_validation=True)
     base_step_map = {
         key: base_steps[idx]
         for key, idx in _phase_step_index_map(phase_id, base_steps).items()
@@ -516,8 +539,7 @@ def _validate_phase_repair_fuse(
             reasons.append(
                 f"phase {phase_id!r} step {raw_id!r} declares {len(cand_prod_files)} "
                 f"(> {_MAX_STEP_CONCRETE_PROD_FILES}) concrete mutable production files in allowed_paths; "
-                "decompose into a Wave 1 compiled shared-mechanism step followed by bounded Wave 2 "
-                "policy/surface steps (<= 6 mutable production files per step)"
+                "split only along genuine cross-stack boundaries or independent non-overlapping parallel tracks"
             )
     cand_collisions = _concurrent_prod_file_collisions(phase_id, cand_steps)
     if cand_collisions:
@@ -530,18 +552,6 @@ def _validate_phase_repair_fuse(
                     f"with overlapping production allowed_paths {new_shared[:4]}; serialize via depends_on "
                     "or extract shared substrate changes into an upstream Wave 1 step"
                 )
-    base_whole_depth = _writable_dag_depth(phase_id, base_steps, strict_validation=False)
-
-    # Whole-phase writable chain fuse applies once an existing phase already has completed work
-    # (leaving brand-new upfront multi-wave phase creation unconstrained).
-    base_started = any(s.get("status") in _IMMUTABLE_STATUSES for s in base_steps)
-    if base_started and cand_whole_depth > max(_MAX_PHASE_WRITABLE_CHAIN_DEPTH, base_whole_depth):
-        reasons.append(
-            f"phase {phase_id!r} writable dependency chain depth ({cand_whole_depth}) exceeds "
-            f"runaway safety ceiling ({_MAX_PHASE_WRITABLE_CHAIN_DEPTH}); consolidate remaining "
-            "obligations or close out-of-envelope items before appending further serial waves"
-        )
-        return
 
     cand_repairs = _post_gate_repair_indices(phase_id, cand_steps, base_phase)
     if not cand_repairs:
@@ -562,12 +572,41 @@ def _validate_phase_repair_fuse(
             f"runaway safety ceiling ({_MAX_POST_GATE_REPAIR_DEPTH}); consolidate remaining "
             "obligations or close out-of-envelope corners via SCOPE_BOUNDARY_CLOSE before appending further repair waves"
         )
-    elif cand_repair_count > max(_MAX_POST_GATE_REPAIR_STEPS, base_repair_count):
+    if cand_repair_count > max(_MAX_POST_GATE_REPAIR_STEPS, base_repair_count):
         reasons.append(
             f"phase {phase_id!r} post-gate writable repair step count ({cand_repair_count}) exceeds "
             f"runaway safety ceiling ({_MAX_POST_GATE_REPAIR_STEPS}); consolidate coupled repairs "
             "into cohesive steps rather than appending further fragmented repair steps"
         )
+
+    # Prevent spoofing post-gate repair depth by anchoring newly added repair waves backward
+    # to an older pre-gate or superseded post-gate step when all prior base repairs are settled.
+    base_open_repairs = [
+        idx for idx in base_repairs if base_steps[idx].get("status") not in _IMMUTABLE_STATUSES
+    ]
+    cand_done_repairs = {
+        idx for idx in cand_repairs if cand_steps[idx].get("status") in _IMMUTABLE_STATUSES
+    }
+    if not base_open_repairs and cand_done_repairs:
+        ancestors = _same_phase_ancestors(phase_id, cand_steps)
+        frontier_done = {
+            f
+            for f in cand_done_repairs
+            if not any(f in ancestors[g] for g in cand_done_repairs if g != f)
+        }
+        for idx in sorted(cand_repairs):
+            step = cand_steps[idx]
+            raw_id = str(step["id"])
+            qualified_id = raw_id if "." in raw_id else f"{phase_id}.{raw_id}"
+            if raw_id in base_step_map or qualified_id in base_step_map:
+                continue
+            if not (ancestors[idx] & frontier_done):
+                frontier_ids = sorted(str(cand_steps[f]["id"]) for f in frontier_done)[:3]
+                reasons.append(
+                    f"phase {phase_id!r} new post-gate repair step {raw_id!r} bypasses completed "
+                    f"post-gate repair frontier {frontier_ids}; anchor new repair waves to the latest "
+                    "completed repair step rather than pointing backward to an earlier step"
+                )
 
 
 def _validate_post_gate_split_phase_outsourcing(

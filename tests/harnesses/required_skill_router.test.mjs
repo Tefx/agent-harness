@@ -362,3 +362,57 @@ test("required-skill-router enforces blind-tester via runtime-state authority, f
     assert.equal((await handlers.get("tool_call")({ toolName: "read", input: { path: "src/secret.ts" } }, {}))?.block, true);
   }
 });
+
+test("universal closed-world tool admission guards enforce absolute projectPath on codegraph_explore and reject only new patch-stamped test files", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "rsr-universal-guard-"));
+  try {
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(join(dir, "tests", "test_wave1_closure.py"), "# existing tracked legacy file\n");
+
+    const handlers = new Map();
+    router({ on: (name, handler) => handlers.set(name, handler), registerCommand() {} });
+    const ctx = { cwd: dir, getSystemPrompt: () => "Plain", sessionManager: { getBranch: () => [] } };
+    const call = (toolName, input) => handlers.get("tool_call")({ toolName, input }, ctx);
+
+    // 1. codegraph_explore requires explicit absolute projectPath
+    assert.equal((await call("mcp__tela__codegraph_explore", { query: "Foo" }))?.block, true);
+    assert.equal((await call("codegraph_explore", { query: "Foo", projectPath: "relative/repo" }))?.block, true);
+    assert.equal((await call("codemode", { code: 'return await tools.mcp__tela__codegraph_explore({ query: "Foo" });' }))?.block, true);
+    assert.equal(await call("mcp__tela__codegraph_explore", { query: "Foo", projectPath: "/opt/workspace/repo" }), undefined);
+    assert.equal(await call("codemode", { code: 'return await tools.mcp__tela__codegraph_explore({ query: "Foo", projectPath: "/opt/workspace/repo" });' }), undefined);
+
+    // 2. Brand-new patch/wave/gate-stamped grab-bag test files are blocked on write
+    for (const bad of [
+      "tests/test_wave25_closure.py",
+      "tests/test_gate_remediation.py",
+      "tests/test_r6_hardening.rs",
+      "web/src/Stream.bugfix-regression.test.tsx",
+      "tests/remediation_tests.ts",
+    ]) {
+      const res = await call("write", { path: bad, content: "x" });
+      assert.equal(res?.block, true, `expected block for new grab-bag file ${bad}`);
+    }
+    assert.equal(
+      (await call("codemode", { code: 'return await tools.write({ path: "tests/test_wave2_audit.py", content: "x" });' }))?.block,
+      true,
+    );
+
+    // 3. Domain-named test files, existing tracked files, edit calls, and /tmp scratch are never blocked
+    for (const ok of [
+      "tests/test_audit_log.py",
+      "tests/test_dse_closure.py",
+      "tests/test_lexical_closure.rs",
+      "tests/test_plan_mutation_admission.py",
+      "tests/test_wave1_closure.py", // already exists on disk!
+      "/tmp/test_wave99_closure.py",
+    ]) {
+      assert.equal(await call("write", { path: ok, content: "x" }), undefined, `expected allow for ${ok}`);
+    }
+    assert.equal(await call("edit", { path: "tests/test_wave25_closure.py", edits: [] }), undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
