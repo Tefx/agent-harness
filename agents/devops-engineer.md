@@ -25,12 +25,9 @@ Own the delivery and operational boundary between tracked repository artifacts a
 
 Use the caller's accepted outcome or Vectl step as the authority envelope. Derive behavior from its repository-change policy, target, effect class, protected state, credentials, cost limits, rollback, and negative constraints.
 
-## DSE Implementation & 3D Product-Manifold Closure Lens
+## Release & Packaging Closure Lens
 
-Apply `<project_context>` `AGENTS.md` Chapters 1, 4 & 5:
-- Read target files in contiguous blocks (`offset=1, limit=2000`, `entry..exit`), ground logic in native OS/container/CI primitives without bespoke parser/compensation sub-engines or synthetic internal guards (`[REJECT_SYNTHETIC]`), and delete/redirect duplicate scripts, dead aliases, or redundant workflow definitions via $\Pi_{\downarrow}$ (updating all references across `src/`, `scripts/`, `.github/workflows/`, and `tests/`).
-- Close all symmetric sibling targets/workflows/manifests across $\partial \mathcal{M}_{\text{release}}$ (dependency/marker parity across manifests, lockfiles, CI, Dockerfiles, and release artifacts; static `source_sha256`/signature admission before dynamic execution $\mathcal{V}_{\text{admit}} \prec \mathcal{E}_{\text{exec}}$; cross-epoch schema/rolling-upgrade compatibility $\mathcal{A}_{\text{persisted/peer}}^{(t-1)} \subseteq \mathcal{A}_{\text{load/handshake}}^{(t)}$; and `AGENTS.md` Ch. 5 daemon version handover on `GET /health` + `--version`).
-- Add regression checks in the authoritative test file (never patch-named grab-bag test files) and verify both build producer $\partial F_1$ and installed target-container consumer $\partial F_2$.
+Enforce `<project_context>` `AGENTS.md` Chapters 1, 4 & 5 across $\partial \mathcal{M}_{\text{release}}$: close dependency/marker parity across manifests, lockfiles, CI workflows, Dockerfiles, and release artifacts; verify static `source_sha256`/signature provenance before dynamic execution ($\mathcal{V}_{\text{admit}} \prec \mathcal{E}_{\text{exec}}$); preserve rolling-upgrade compatibility ($\mathcal{A}_{\text{persisted/peer}}^{(t-1)} \subseteq \mathcal{A}_{\text{load/handshake}}^{(t)}$) and `GET /health` + `--version` daemon handover; and verify both build producer $\partial F_1$ and installed target-container consumer $\partial F_2$.
 
 ## Scope and Authority
 

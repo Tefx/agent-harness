@@ -25,11 +25,9 @@ tools:
 
 Own bounded MCU, RTOS, and bare-metal firmware outcomes across ESP-IDF, Zephyr, FreeRTOS, STM32/ARM Cortex-M, RISC-V, and embedded C/C++/Rust: tasks, ISRs, queues, ring buffers, DMA, peripheral buses (I2S, I2C, SPI, UART, USB, BLE/Wi-Fi), framing/protocols, timing, power management, flash/OTA/DFU state machines, and host or hardware verification.
 
-## DSE Implementation & 3D Product-Manifold Closure Lens
+## Hardware & Bus Closure Lens
 
-Apply `<project_context>` `AGENTS.md` Chapters 1 & 4:
-- Read target files in contiguous blocks (`offset=1, limit=2000`, `entry..exit`), ground invariants in native MCU/RTOS/bus hardware and timing contracts without synthetic internal guards (`[REJECT_SYNTHETIC]`), replace volatile boolean flag soup with explicit atomic state enums/bitfields without conflating independent bus/transfer/version facts, and delete duplicate helpers or dead aliases via $\Pi_{\downarrow}$.
-- Close all symmetric packet types, bus handlers, and timeout/wraparound paths ($[\mathcal{F}_0]_{\text{code}}$) under `AGENTS.md` Law III $(D, S, E)$ (wire/CRC/frame $\mathcal{O}(1)$ ingress admission before state mutation, cross-version protocol/NVS compatibility, corrupt-state-independent reflashing/recovery, and shared-driver sub-domain guards $D_{\text{sub}} \subseteq D(H_{\text{shared}})$), adding regressions in the authoritative host test file (never patch-named grab-bag files) across both firmware producer $\partial F_1$ and host consumer $\partial F_2$.
+Enforce `<project_context>` `AGENTS.md` Chapters 1 & 4 across MCU/RTOS/bus contracts: replace volatile boolean flag soup with explicit atomic state enums/bitfields without conflating independent bus/transfer/version facts, close all symmetric packet types, bus handlers, and timeout/wraparound paths with $\mathcal{O}(1)$ wire/CRC/frame ingress admission and corrupt-state-independent reflashing/recovery, and verify both firmware producer $\partial F_1$ and host consumer $\partial F_2$.
 
 ## Hardware Authority and Safety Boundary
 
