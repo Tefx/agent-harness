@@ -68,6 +68,10 @@ def test_overlay_install_then_public_reconciles_only_managed_assets(isolated_har
     (skills / "file-owned-by-user").write_text("content")
     (skills / "third-party").symlink_to(home / ".agents/skills/third-party")
     (skills / "legacy-link").symlink_to(root / "discontinued")
+    prompts = pi / "prompts"
+    prompts.mkdir()
+    (prompts / "arch-design.md").symlink_to(root / "pi/prompts/arch-design.md")
+    (prompts / "dse.md").symlink_to(root / "pi/prompts/dse.md")
     env["FIXTURE_TOKEN"] = "fixture-secret"
     onboarding_seed = home / "onboarding.json"
     put(onboarding_seed, {"fixture": True})
@@ -111,6 +115,9 @@ def test_overlay_install_then_public_reconciles_only_managed_assets(isolated_har
     assert (pi / "extensions/private.ts").is_symlink()
     assert (home / "hook-runs").read_text().splitlines() == [str(pi)]
     assert not (skills / "legacy-link").is_symlink()
+    assert not (prompts / "arch-design.md").is_symlink()
+    assert not (prompts / "dse.md").is_symlink()
+    assert (prompts / "explore.md").is_symlink()
 
     run(root, {**env, "HARNESS_OVERLAY_DIR": str(overlay)}, "build.py", "--no-overlay", "--install")
     assert adapter.stat().st_ino == inode

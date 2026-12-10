@@ -84,19 +84,18 @@ Slash commands package multi-step protocols as reusable entrypoints. **All revie
 
 | Command | Arguments & Default Mode | When to Use in the Lifecycle |
 |---|---|---|
-| `/arch-design` | `[no-review] [topic, doc, or goal]` *(design/audit)* | Frame cross-module boundaries, separate shared mechanisms from leaf policies, and run orthogonal pre-review before planning |
-| `/plan-dispatch` | `[peer \| local \| remote \| plan-only] [notes]` | Classify scope (`Tier 0 / 1 / 2`), compile a Vectl DAG via `vectl-planner` when warranted, and hand off execution to `vectl-orchestrator` |
-| `/delta-review` | `[base..head, commit, or paths] [fix]` *(read-only default)* | Audit working-tree or branch Git diffs and their 1-hop caller/peer/consumer subgraph before committing or merging |
+| `/explore` | `[no-review] [doc] [idea, question, or goal]` *(explore/converge)* | Ground codebase & external prior art, consult domain specialists (`uiux-designer`, `archimedes`, `researcher`), and compare orthogonal options or converge a proposal before execution |
+| `/plan-dispatch` | `[peer \| local \| remote \| plan-only] [no-review] [notes]` | Lock unreviewed `Tier 2` contracts + pre-review automatically when needed, compile a Vectl DAG via `vectl-planner` when warranted, and hand off execution to `vectl-orchestrator` |
+| `/delta-review` | `[base..head, commit, path, or proposal] [fix]` *(read-only default)* | Audit working-tree diffs, latest substantive commits, or in-session patch proposals across their 1-hop caller/peer/consumer subgraph |
 | `/issue-sweep` | `[symptom or bug] [fix]` *(read-only default)* | Falsify a runtime symptom's root mechanism and sweep all same-mechanism siblings across $(D, S, E)$ in one pass |
-| `/dse` | `[target or prior conclusion] [fix]` *(read-only default)* | Recalibrate an in-session analysis or point patch using downward-projection de-bloat and 1-hop neighborhood closure |
 | `/cs-review` | `[scope] [read-only \| fix]` *(read-only default)* | Run a full subsystem or repository 2D audit (`pathway-auditor` $\times$ `structural-auditor`) into a 4-bucket triage ledger |
 | `/rsi` | `[ANALYZE \| APPLY] [episode or target]` *(`ANALYZE` default)* | Diagnose harness friction across runtime mechanisms and prompts, calibrate benchmarks, and validate minimal-entropy harness changes |
 
 Typical end-to-end flows:
 
-- **Cross-module feature or refactor**: `/arch-design <goal>` $\to$ `/plan-dispatch` (automatically routes `Tier 1` point work directly or runs `Wave 1 -> Wave 2` + `gate-reviewer` for `Tier 2`).
-- **Automatic incremental closure inside Vectl**: When Git work runs through Vectl, `dse-closure` engages automatically without manual `/delta-review` calls—`vectl-orchestrator` attaches `[REQUIRES_SKILL: dse-closure]` to cross-file contract/schema/shared-helper `Tier 1` dispatches, `pathway-auditor` and `structural-auditor` default to `dse-closure` on commit-range/`DELTA` reviews, and `gate-reviewer` runs 1-hop caller/sibling checks on `git diff` symbols when no upstream static audit ran. Use `/delta-review` directly for standalone interactive coding or PR review outside Vectl.
-- **Bug investigation or standalone pre-PR check**: `/issue-sweep <symptom>` or `/delta-review` in read-only mode first, then append `fix` once the root cause and scope are confirmed.
+- **Cross-module feature or refactor**: `/explore <goal>` (compare options with specialist input) $\to$ `/plan-dispatch <chosen option>` (automatically locks `Mechanism vs. Policy` + runs orthogonal pre-review for unreviewed `Tier 2` work, or skips duplicate review when upstream already converged, and dispatches `vectl-orchestrator`).
+- **Automatic & standalone incremental closure**: When Git work runs through Vectl, `dse-closure` engages automatically—`vectl-orchestrator` attaches `[REQUIRES_SKILL: dse-closure]` to cross-file contract/schema/shared-helper `Tier 1` dispatches, `pathway-auditor` and `structural-auditor` default to `dse-closure` on commit-range/`DELTA` reviews, and `gate-reviewer` runs 1-hop caller/sibling checks on `git diff` symbols when no upstream static audit ran. Use `/delta-review` directly to audit external edits, collaborator commits, latest landed waves on clean worktrees, or pre-PR diffs.
+- **Bug investigation**: `/issue-sweep <symptom>` in read-only mode first, then `/plan-dispatch` (or append `fix` for bounded local work) once the root cause and sibling scope are confirmed.
 
 ## Creating & Extending Commands, Skills, and Roles
 
@@ -166,7 +165,7 @@ agent-harness/
 ├── pi/
 │   ├── AGENTS.md              # Four engineering conservation laws & routing boundaries
 │   ├── extensions/            # required-skill-router, provider-resilience, reminder.ts
-│   ├── prompts/               # Slash workflows (/arch-design, /cs-review, /dse, ...)
+│   ├── prompts/               # Slash workflows (/explore, /plan-dispatch, /delta-review, ...)
 │   ├── scripts/               # Vectl plan admission guard & v2 report schema validator
 │   ├── larva/                 # Larva runtime settings and model-map profiles
 │   └── profile/               # Portable Pi settings and model overrides

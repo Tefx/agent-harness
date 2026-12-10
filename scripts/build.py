@@ -34,6 +34,7 @@ LARVA_CONFIGS = ("config", "model-map", "model-map.openrouter")
 LEGACY_MANAGED = {
     "skills": ["contract-and-simplicity", "dse-closure", "harness-rsi", "plan-retro-audit"],
     "extensions": ["conversation-md-export", "provider-resilience", "reminder.ts", "required-skill-router"],
+    "prompts": ["arch-design.md", "dse.md"],
     "mcp_servers": ["vectl", "invar"],
 }
 TEMPLATE_VAR = re.compile(r"\$\{(HOME|OVERLAY_DIR|PI_DIR)\}")

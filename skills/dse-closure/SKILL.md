@@ -2,15 +2,15 @@
 name: dse-closure
 description: >-
   Local subgraph expansion and DSE closure engine (Delta F -> U(Delta F)).
-  Recalibrates narrow in-session analyses/fixes (/dse), sweeps symptom root-cause
-  siblings (/issue-sweep), and audits incremental git diffs with their 1-hop
+  Sweeps symptom root-cause siblings (/issue-sweep) and audits incremental git
+  diffs, recent commits, or in-session patch proposals with their 1-hop
   dependency and peer-family subgraph (/delta-review) through trust-boundary
   grounding, downward-projection de-bloat (Pi_down), and 4-Bucket Surface-ROI Triage.
 ---
 
-# DSE Subgraph Expansion & Closure Engine (`/dse` · `/issue-sweep` · `/delta-review`)
+# DSE Subgraph Expansion & Closure Engine (`/issue-sweep` · `/delta-review`)
 
-Execute this local subgraph closure protocol ($\mathcal{O}(|\mathcal{U}(\Delta F)|)$) whenever auditing an incremental `git diff` (`/delta-review`), sweeping a reported runtime symptom (`/issue-sweep`), or recalibrating a narrow, point-patched, or over-defensive in-session analysis/design/fix (`/dse`). **Do not rubber-stamp a prior conclusion, judge from a diff peephole, or stop early to save turns.** Complete all 4 steps across the affected subgraph $\mathcal{U}(\Delta F)$:
+Execute this local subgraph closure protocol ($\mathcal{O}(|\mathcal{U}(\Delta F)|)$) whenever auditing an incremental `git diff`, recent substantive commit batch, or narrow in-session analysis/patch proposal (`/delta-review`), or sweeping a reported runtime symptom (`/issue-sweep`). **Do not rubber-stamp a prior conclusion, judge from a diff peephole, or stop early to save turns.** Complete all 4 steps across the affected subgraph $\mathcal{U}(\Delta F)$:
 
 1. **Step 1 — Seed Extraction ($\Delta F$), Full-Unit Reading & Three-Tier Trust-Boundary Grounding ($\partial \mathcal{S}_{\text{untrusted}}$ vs. $\partial \mathcal{S}_{\text{local-coop}}$ vs. $\mathcal{S}_{\text{int}}$)**:
    - **Extract seed $\Delta F$ & read complete enclosing units (`offset=1, limit=2000`)**: Identify the seed symbols, changed hunks (`git diff` / `git diff <base>..HEAD`), or symptom locus $\Delta F$. Apply `<project_context>` `AGENTS.md` Ch. 4—read every seed and coupled production module in large contiguous blocks (`offset=1, limit=2000`, batching remaining slices in parallel in the next turn when truncated at ~50 KB) to inspect file-head base helpers/validators and complete enclosing functions/classes (`entry..exit`, including local closures, fast-path/cache predicates, and early-return guards). Use read-only `bash` for revision diffs, packaged artifact/digest checks, or lightweight counterfactual micro-probes (`python3`/`node`) to falsify or confirm candidate mechanisms.

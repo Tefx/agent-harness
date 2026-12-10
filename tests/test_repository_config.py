@@ -210,10 +210,9 @@ def test_bounded_entropy_prompt_caps_and_dse_conservation_contracts() -> None:
 
     prompt_paths = sorted((ROOT / "pi" / "prompts").glob("*.md"))
     assert {p.stem for p in prompt_paths} == {
-        "arch-design",
         "cs-review",
         "delta-review",
-        "dse",
+        "explore",
         "issue-sweep",
         "plan-dispatch",
         "rsi",
