@@ -1,7 +1,7 @@
 """Integration tests against Larva 0.9's real CLI and Pi extension.
 
 Run with LARVA_PI_EXTENSION=/absolute/path/to/dist/pi-extension.js (and optional
-LARVA_CLI=/absolute/path/to/dist/cli.mjs) or with npm:pi-larva@^0.9.0 installed
+LARVA_CLI=/absolute/path/to/dist/cli.mjs) or with npm:pi-larva@^0.9.1 installed
 under PI_CODING_AGENT_DIR. Uses isolated temporary LARVA_HOME and
 PI_CODING_AGENT_DIR fixtures; never touches ~/.larva, ~/.pi/agent, or models.
 """

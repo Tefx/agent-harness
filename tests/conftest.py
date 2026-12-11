@@ -94,7 +94,7 @@ def larva_extension(installed_npm_package) -> Path:
     for root in (package, Path.home() / "Projects/larva"):
         if root and (root / entry).is_file() and json.loads((root / "package.json").read_text())["version"].startswith("0.9."):
             return root / entry
-    pytest.skip("Install npm:pi-larva@^0.9.0 or set LARVA_PI_EXTENSION to its built extension")
+    pytest.skip("Install npm:pi-larva@^0.9.1 or set LARVA_PI_EXTENSION to its built extension")
 
 
 @pytest.fixture(scope="session")
