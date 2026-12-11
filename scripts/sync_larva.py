@@ -254,7 +254,7 @@ class Configuration:
     external: frozenset[str] = frozenset()
 
 
-def _persona_hosts(value: Any, label: str) -> list[str] | None:
+def parse_hosts_filter(value: Any, label: str) -> list[str] | None:
     if value is None:
         return None
     if not isinstance(value, list) or not value or not all(
@@ -262,6 +262,10 @@ def _persona_hosts(value: Any, label: str) -> list[str] | None:
     ):
         raise ValueError(f"Invalid hosts filter for {label}: {value!r}")
     return list(dict.fromkeys(value))
+
+
+def host_matches(hosts: list[str] | None, host_id: str | None) -> bool:
+    return hosts is None or host_id in hosts
 
 
 def _resolve_persona_file(root: Path, overlay: Path | None, name: str) -> Path:
@@ -298,8 +302,8 @@ def load_configuration(
     for persona_id, entry in agents.items():
         ident = _identifier(persona_id, "persona ID")
         config = _mapping(entry, ident)
-        hosts = _persona_hosts(config.get("hosts"), ident)
-        if hosts is not None and host_id not in hosts:
+        hosts = parse_hosts_filter(config.get("hosts"), ident)
+        if not host_matches(hosts, host_id):
             excluded.add(ident)
             continue
         slot = config.get("model", "default")

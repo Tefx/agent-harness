@@ -23,8 +23,9 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.sync_larva import (
-    ROOT, _atomic_replace_file, add_overlay_flags, json_bytes, load_configuration,
-    merge_mappings, resolve_host_id, resolve_larva_home, resolve_overlay,
+    HOST_ID, ROOT, _atomic_replace_file, add_overlay_flags, host_matches, json_bytes,
+    load_configuration, merge_mappings, parse_hosts_filter, resolve_host_id,
+    resolve_larva_home, resolve_overlay,
 )
 
 SETTINGS_UNION = frozenset({"packages", "enabledModels", "defaultTools"})
@@ -175,10 +176,102 @@ def install_vectl_plan_admission_adapter(adapter: Path, installed: Path, generat
         _atomic_replace_file(installed, content, 0o755)
 
 
-def _build_mcp(root: Path, overlay: Path | None, home: Path, pi_dir: Path) -> dict:
+def load_asset_host_policy(overlay: Path | None) -> dict[str, Any]:
+    empty: dict[str, Any] = {
+        "mcp_servers": {},
+        "mcp_server_env": {},
+        "mcp_tool_exposure": {},
+        "skills": {},
+    }
+    if overlay is None:
+        return empty
+    hosts_file = overlay / "hosts.yaml"
+    if not hosts_file.is_file():
+        return empty
+    raw = _object(yaml.safe_load(hosts_file.read_text(encoding="utf-8")) or {}, str(hosts_file))
+    known_hosts: set[str] | None = None
+    if "hosts" in raw:
+        declared = _object(raw["hosts"], f"{hosts_file}:hosts")
+        if not declared or any(not isinstance(h, str) or not HOST_ID.fullmatch(h) for h in declared):
+            raise ValueError(f"Invalid hosts table in {hosts_file}")
+        known_hosts = set(declared)
+
+    def _validated_hosts(val: Any, label: str) -> list[str]:
+        parsed = parse_hosts_filter(val, label)
+        if parsed is None:
+            raise ValueError(f"{label} requires a non-empty host list")
+        if known_hosts is not None and not set(parsed) <= known_hosts:
+            unknown = sorted(set(parsed) - known_hosts)
+            raise ValueError(f"{label} references undeclared hosts: {unknown}")
+        return parsed
+
+    assets = _object(raw.get("asset_hosts", {}), f"{hosts_file}:asset_hosts")
+    mcp_servers = {
+        name: _validated_hosts(val, f"asset_hosts.mcp_servers.{name}")
+        for name, val in _object(assets.get("mcp_servers", {}), "asset_hosts.mcp_servers").items()
+    }
+    skills = {
+        name: _validated_hosts(val, f"asset_hosts.skills.{name}")
+        for name, val in _object(assets.get("skills", {}), "asset_hosts.skills").items()
+    }
+    mcp_server_env: dict[str, dict[str, list[str]]] = {}
+    for srv, mapping in _object(assets.get("mcp_server_env", {}), "asset_hosts.mcp_server_env").items():
+        mcp_server_env[srv] = {
+            var: _validated_hosts(val, f"asset_hosts.mcp_server_env.{srv}.{var}")
+            for var, val in _object(mapping, f"asset_hosts.mcp_server_env.{srv}").items()
+        }
+    mcp_tool_exposure: dict[str, dict[str, list[str]]] = {}
+    for srv, mapping in _object(assets.get("mcp_tool_exposure", {}), "asset_hosts.mcp_tool_exposure").items():
+        mcp_tool_exposure[srv] = {
+            pat: _validated_hosts(val, f"asset_hosts.mcp_tool_exposure.{srv}.{pat}")
+            for pat, val in _object(mapping, f"asset_hosts.mcp_tool_exposure.{srv}").items()
+        }
+    return {
+        "mcp_servers": mcp_servers,
+        "mcp_server_env": mcp_server_env,
+        "mcp_tool_exposure": mcp_tool_exposure,
+        "skills": skills,
+    }
+
+
+def _build_mcp(
+    root: Path,
+    overlay: Path | None,
+    home: Path,
+    pi_dir: Path,
+    *,
+    host_id: str | None = None,
+) -> dict:
+    policy = load_asset_host_policy(overlay)
     base = read_json(root / "mcp/servers.json")
     merged = merge_mappings(base, _read_overlay(overlay, "mcp/servers.overlay.json"))
-    servers = _expand_paths(_object(merged.get("mcpServers"), "mcpServers"), home, overlay, pi_dir)
+    raw_servers = _object(merged.get("mcpServers"), "mcpServers")
+    filtered_servers: dict[str, Any] = {}
+    for name, raw_srv in raw_servers.items():
+        if not host_matches(policy["mcp_servers"].get(name), host_id):
+            continue
+        srv = copy.deepcopy(_object(raw_srv, f"MCP server {name}"))
+        env_gates = policy["mcp_server_env"].get(name)
+        if env_gates and "env" in srv:
+            srv["env"] = {
+                k: v
+                for k, v in _object(srv["env"], f"{name}.env").items()
+                if host_matches(env_gates.get(k), host_id)
+            }
+        exposure_gates = policy["mcp_tool_exposure"].get(name)
+        if exposure_gates:
+            if "toolExposure" in srv:
+                srv["toolExposure"] = {
+                    k: v
+                    for k, v in _object(srv["toolExposure"], f"{name}.toolExposure").items()
+                    if host_matches(exposure_gates.get(k), host_id)
+                }
+            if isinstance(srv.get("directTools"), list):
+                srv["directTools"] = [
+                    t for t in srv["directTools"] if host_matches(exposure_gates.get(t), host_id)
+                ]
+        filtered_servers[name] = srv
+    servers = _expand_paths(filtered_servers, home, overlay, pi_dir)
     vectl = _object(servers.get("vectl"), "vectl")
     vectl["env"] = {
         **_object(vectl.get("env", {}), "vectl.env"),
@@ -211,8 +304,8 @@ def render(
     ), home)
     models = merge_mappings(read_json(pi_source / "profile/models.base.json"),
                             _read_overlay(overlay, "pi/models.overlay.json"), models_by_id=True)
-    mcp = _build_mcp(root, overlay, home, pi_dir)
     effective_host_id = host_id if host_id is not None else resolve_host_id(pi_dir)
+    mcp = _build_mcp(root, overlay, home, pi_dir, host_id=effective_host_id)
     load_configuration(root, overlay, host_id=effective_host_id)
     larva = {}
     for name in LARVA_CONFIGS:
@@ -413,6 +506,27 @@ def prune_dead_child_runtimes(runtime: Path) -> None:
             continue
 
 
+def desired_assets(
+    root: Path,
+    overlay: Path | None,
+    *,
+    host_id: str | None = None,
+) -> dict[str, dict[str, Path]]:
+    override = overlay / "pi" if overlay else None
+    policy = load_asset_host_policy(overlay)
+    raw_skills = {**_children(root / "skills"), **_children(overlay / "skills" if overlay else None)}
+    skills = {
+        name: target
+        for name, target in raw_skills.items()
+        if host_matches(policy["skills"].get(name), host_id)
+    }
+    return {
+        "skills": skills,
+        "extensions": {**_children(root / "pi/extensions"), **_children(override / "extensions" if override else None)},
+        "prompts": {**_children(root / "pi/prompts", "*.md"), **_children(override / "prompts" if override else None, "*.md")},
+    }
+
+
 def install(root: Path, overlay: Path | None, home: Path, pi_dir: Path, output: Path, *, verbose: bool) -> None:
     override = overlay / "pi" if overlay else None
     larva = resolve_larva_home(home)
@@ -431,11 +545,7 @@ def install(root: Path, overlay: Path | None, home: Path, pi_dir: Path, output: 
     previous_settings = _manifest_names(prior, "settings_keys")
     previous_mcp = _manifest_names(prior, "mcp_servers")
     roots = (root, *((overlay,) if overlay else ()))
-    active = {
-        "skills": {**_children(root / "skills"), **_children(overlay / "skills" if overlay else None)},
-        "extensions": {**_children(root / "pi/extensions"), **_children(override / "extensions" if override else None)},
-        "prompts": {**_children(root / "pi/prompts", "*.md"), **_children(override / "prompts" if override else None, "*.md")},
-    }
+    active = desired_assets(root, overlay, host_id=resolve_host_id(pi_dir))
     pi_dir.mkdir(parents=True, exist_ok=True)
     settings = install_pi_settings(pi_dir, output / "settings.base.merged.json", previous_settings)
     seed = override / "trust.seed.json" if override else None

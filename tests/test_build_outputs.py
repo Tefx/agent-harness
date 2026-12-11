@@ -144,3 +144,63 @@ def test_seed_expands_explicit_home_and_preserves_existing_values(tmp_path):
     _put(dest, {str(home / "projects"): False})
     install_seed_json(dest, seed, home)
     assert _json(dest) == {str(home / "projects"): False, str(home / "new"): True}
+
+
+def test_overlay_hosts_policy_filters_mcp_servers_env_and_exposure(isolated_harness):
+    root, home, _, env = isolated_harness
+    overlay = home / "host-scoped-overlay"
+    _put(overlay / "mcp/servers.overlay.json", {"mcpServers": {
+        "gateway": {
+            "command": "fixture-gateway",
+            "env": {"COMMON": "${COMMON}", "LAB_ONLY": "${LAB_ONLY}", "HOME_ONLY": "${HOME_ONLY}"},
+            "toolExposure": {"common_*": "direct", "home_*": "direct"},
+        },
+        "lab-mcp": {"url": "https://lab.example.test/mcp"},
+    }})
+    (overlay / "hosts.yaml").write_text(
+        "hosts:\n"
+        "  host-lab: {ssh: local}\n"
+        "  host-personal: {ssh: personal.example.test}\n"
+        "  host-work: {ssh: work.example.test}\n"
+        "asset_hosts:\n"
+        "  mcp_servers:\n"
+        "    lab-mcp: [host-lab]\n"
+        "  mcp_server_env:\n"
+        "    gateway:\n"
+        "      LAB_ONLY: [host-lab]\n"
+        "      HOME_ONLY: [host-lab, host-personal]\n"
+        "  mcp_tool_exposure:\n"
+        "    gateway:\n"
+        "      home_*: [host-lab, host-personal]\n"
+    )
+
+    out_lab = _build(root, {**env, "HARNESS_HOST_ID": "host-lab"}, "--overlay", str(overlay))
+    srv_lab = _json(out_lab / "mcp.json")["mcpServers"]
+    assert set(srv_lab) == {"vectl", "gateway", "lab-mcp"}
+    assert set(srv_lab["gateway"]["env"]) == {"COMMON", "LAB_ONLY", "HOME_ONLY"}
+    assert srv_lab["gateway"]["toolExposure"] == {"common_*": "direct", "home_*": "direct"}
+
+    out_personal = _build(root, {**env, "HARNESS_HOST_ID": "host-personal"}, "--overlay", str(overlay))
+    srv_personal = _json(out_personal / "mcp.json")["mcpServers"]
+    assert set(srv_personal) == {"vectl", "gateway"}
+    assert set(srv_personal["gateway"]["env"]) == {"COMMON", "HOME_ONLY"}
+    assert srv_personal["gateway"]["toolExposure"] == {"common_*": "direct", "home_*": "direct"}
+
+    out_work = _build(root, {**env, "HARNESS_HOST_ID": "host-work"}, "--overlay", str(overlay))
+    srv_work = _json(out_work / "mcp.json")["mcpServers"]
+    assert set(srv_work) == {"vectl", "gateway"}
+    assert set(srv_work["gateway"]["env"]) == {"COMMON"}
+    assert srv_work["gateway"]["toolExposure"] == {"common_*": "direct"}
+
+    # Undeclared host reference in asset_hosts fails closed
+    (overlay / "hosts.yaml").write_text(
+        "hosts:\n  host-lab: {ssh: local}\n"
+        "asset_hosts:\n  mcp_servers:\n    lab-mcp: [typo-host]\n"
+    )
+    bad = subprocess.run(
+        [sys.executable, str(root / "scripts/build.py"), "--overlay", str(overlay)],
+        cwd=root, env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert bad.returncode != 0
+    assert "undeclared hosts" in bad.stderr
+

@@ -268,3 +268,42 @@ def test_install_updates_outdated_npm_package_and_prunes_only_dead_children(isol
     put(modules / "pi-larva/package.json", {"version": "0.9.0"})
     run(root, env, "build.py", "--no-overlay", "--install")
     assert (home / "update-log").read_text().splitlines() == ["update", "--extensions"]
+
+
+def test_install_reconciles_host_scoped_skills_and_mcp_servers_across_hosts(isolated_harness) -> None:
+    root, home, pi, env = isolated_harness
+    overlay = home / "overlay"
+    put(overlay / "mcp/servers.overlay.json", {"mcpServers": {
+        "common-mcp": {"url": "https://common.example.test/mcp"},
+        "lab-mcp": {"url": "https://lab.example.test/mcp"},
+    }})
+    for skill in ("common-skill", "home-skill"):
+        s = overlay / "skills" / skill / "SKILL.md"
+        s.parent.mkdir(parents=True, exist_ok=True)
+        s.write_text(f"---\nname: {skill}\ndescription: {skill}\n---\n")
+    (overlay / "hosts.yaml").write_text(
+        "hosts:\n"
+        "  host-lab: {ssh: local}\n"
+        "  host-work: {ssh: work.example.test}\n"
+        "asset_hosts:\n"
+        "  mcp_servers:\n"
+        "    lab-mcp: [host-lab]\n"
+        "  skills:\n"
+        "    home-skill: [host-lab]\n"
+    )
+
+    pi.mkdir(parents=True, exist_ok=True)
+    (pi / ".host-id").write_text("host-lab\n")
+    run(root, env, "build.py", "--overlay", str(overlay), "--install")
+    assert {"vectl", "common-mcp", "lab-mcp"} <= set(get(pi / "mcp.json")["mcpServers"])
+    assert (pi / "skills/common-skill").is_symlink()
+    assert (pi / "skills/home-skill").is_symlink()
+
+    # Switching host identity prunes excluded managed MCP server and unlinks excluded skill
+    (pi / ".host-id").write_text("host-work\n")
+    run(root, env, "build.py", "--overlay", str(overlay), "--install")
+    assert "common-mcp" in get(pi / "mcp.json")["mcpServers"]
+    assert "lab-mcp" not in get(pi / "mcp.json")["mcpServers"]
+    assert (pi / "skills/common-skill").is_symlink()
+    assert not (pi / "skills/home-skill").exists() and not (pi / "skills/home-skill").is_symlink()
+

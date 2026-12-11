@@ -9,8 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from scripts.build import ADAPTER, ENV_REF, npm_package_needs_update, read_json, render, resolve_larva_home
-from scripts.sync_larva import resolve_overlay
+from scripts.build import (
+    ADAPTER, ENV_REF, desired_assets, npm_package_needs_update, read_json, render,
+    resolve_larva_home,
+)
+from scripts.sync_larva import resolve_host_id, resolve_overlay
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME = Path.home()
@@ -114,17 +117,24 @@ def test_installed_validator_and_admission_executable() -> None:
 
 
 def test_managed_assets_are_symlinks_to_current_sources(overlay: Path | None) -> None:
-    assets = [(PI_DIR / "skills", "skills", "*"), (PI_DIR / "extensions", "pi/extensions", "*"),
-              (PI_DIR / "prompts", "pi/prompts", "*.md")]
+    by_kind = desired_assets(ROOT, overlay, host_id=resolve_host_id(PI_DIR))
+    assets: list[tuple[Path, str, dict[str, Path]]] = [
+        (PI_DIR / "skills", "skills", by_kind["skills"]),
+        (PI_DIR / "extensions", "pi/extensions", by_kind["extensions"]),
+        (PI_DIR / "prompts", "pi/prompts", by_kind["prompts"]),
+    ]
     if overlay is not None:
-        assets.append((REX_DIR, "pi/rex", "*"))
+        rex_desired = {
+            path.name: path
+            for path in sorted((overlay / "pi/rex").glob("*"))
+            if path.is_file() and not path.name.startswith(".")
+        }
+        assets.append((REX_DIR, "pi/rex", rex_desired))
         remote = overlay / "pi/remote/config.json"
         if remote.is_file():
             _assert_link(HOME / ".pi/remote/config.json", remote)
     roots = (ROOT,) if overlay is None else (ROOT, overlay)
-    for dest, relative, pattern in assets:
-        desired = {path.name: path for root in roots for path in (root / relative).glob(pattern)
-                   if path.exists() and not path.name.startswith(".") and path.name != "__pycache__"}
+    for dest, relative, desired in assets:
         for name, target in desired.items():
             _assert_link(dest / name, target)
         if dest.is_dir():
