@@ -7,6 +7,10 @@
     "openai/gpt-6.2-astra": {
       "provider": "openai",
       "model_id": "gpt-6.2-astra"
+    },
+    "openai/gpt-6.3-astra": {
+      "provider": "openai",
+      "model_id": "gpt-6.3-astra"
     }
   },
   "prefix_rules": [

@@ -18,6 +18,9 @@
       "openai/gpt-6.2-sol": {
         "reserveTokens": 80000
       },
+      "openai/gpt-6.3-astra": {
+        "reserveTokens": 80000
+      },
       "openrouter/google/gemini-4-carbon": {
         "reserveTokens": 680000
       },
@@ -31,6 +34,9 @@
         "reserveTokens": 680000
       },
       "openrouter/openai/gpt-6.2-sol": {
+        "reserveTokens": 680000
+      },
+      "openrouter/openai/gpt-6.3-astra": {
         "reserveTokens": 680000
       }
     }

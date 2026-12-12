@@ -43,6 +43,7 @@ def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_
         ("google-vertex/gemini-4-neon", 1_048_576),
         ("openrouter/openai/gpt-6.2-astra", 1_050_000),
         ("openrouter/openai/gpt-6.2-sol", 1_050_000),
+        ("openrouter/openai/gpt-6.3-astra", 1_050_000),
     ):
         trigger = window - overrides[model_key]["reserveTokens"]
         assert 350_000 <= trigger <= 400_000, (model_key, trigger)
