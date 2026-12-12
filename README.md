@@ -147,12 +147,11 @@ uv run pytest
 
 ## Capability Slots (`models.yaml`)
 
-Every role in `agents.yaml` binds to one of seven semantic slots in `models.yaml` (which also includes a commented single-key OpenRouter template), decoupling role contracts from vendor model IDs:
+Every role in `agents.yaml` binds to one of six semantic slots in `models.yaml` (which also includes a commented single-key OpenRouter template), decoupling role contracts from vendor model IDs:
 
 | Slot | Role in the Stack | Default Target |
 |---|---|---|
-| `frontier` | Deep systems invariants, mathematical derivations, technical escalation | `openai/gpt-6.2-astra` |
-| `specialist` | Visual/spatial design-system synthesis and stateful hardware/protocol engineering | `openai/gpt-6.3-astra` |
+| `frontier` | Deep systems invariants, mathematical derivations, design-system & stateful hardware synthesis, technical escalation | `openai/gpt-6.3-astra` |
 | `coder` (`default`) | Domain implementation, runtime verification, contract parity | `openai/gpt-6.2-sol` |
 | `auditor_deep` | Long-context vertical pathway, UI/UX, and phase-gate audits | `openrouter/openai/gpt-6.2-sol` |
 | `auditor_graph` | Horizontal consistency matrices, DAG planning, harness governance | `google-vertex/gemini-4-neon` |
@@ -173,7 +172,7 @@ agent-harness/
 ├── skills/                    # On-demand lenses (contract-and-simplicity, dse-closure, harness-rsi, system-rewrite)
 ├── agents/                    # 21 role contracts partitioned by stance and tool authority
 ├── agents.yaml                # Role-to-slot, variant, and thinking-budget assignments
-├── models.yaml                # Seven semantic model capability slots
+├── models.yaml                # Six semantic model capability slots
 ├── mcp/servers.json           # Canonical Vectl MCP declaration
 ├── scripts/                   # Deterministic build.py and sync_larva.py compilers
 ├── docs/                      # Architecture, configuration/authoring, and testing guides
