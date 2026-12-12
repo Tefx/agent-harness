@@ -1015,4 +1015,98 @@ def test_post_gate_split_phase_outsourcing_is_rejected_while_prerequisite_and_fo
     assert verdict_prereq["decision"] == "approve", verdict_prereq
 
 
+def test_post_gate_mechanical_packaging_refresh_and_doc_sync_do_not_double_count_repair_depth_while_total_step_cap_holds(
+    tmp_path: Path,
+) -> None:
+    steps: list[dict[str, object]] = [
+        {"id": "p.impl", "status": "done", "agent": "software-engineer", "description": _description()},
+        {"id": "p.gate", "status": "pending", "agent": "gate-reviewer"},
+    ]
+    prev = "p.impl"
+    # 9 paired (code repair -> wheel refresh) waves + 1 doc-only sync = 19 post-gate writable steps,
+    # 9 code-repair waves (<= 12), previously rejected because 9 + 9 + 1 = 19 > 12.
+    for w in range(1, 10):
+        fix_id = f"p.r{w}_code"
+        whl_id = f"p.r{w}_refresh_wheels"
+        steps.append(
+            {
+                "id": fix_id,
+                "status": "done",
+                "agent": "software-engineer",
+                "depends_on": [prev],
+                "description": _description(),
+            }
+        )
+        steps.append(
+            {
+                "id": whl_id,
+                "status": "done",
+                "agent": "devops-engineer",
+                "depends_on": [fix_id],
+                "description": _description(),
+            }
+        )
+        prev = whl_id
+    steps.append(
+        {
+            "id": "p.r10_repair_docs",
+            "status": "done",
+            "agent": "software-engineer",
+            "depends_on": [prev],
+            "description": 'step_type: implementation\nrepo_change_policy: modifies_repo\nallowed_paths: ["docs/specs/check.md", "docs/specs/check.zh-CN.md"]',
+        }
+    )
+    prev = "p.r10_repair_docs"
+    steps[1]["depends_on"] = [prev]
+
+    base = {
+        "version": 1,
+        "project": "paired-refresh-fixture",
+        "phases": [{"id": "p", "status": "in_progress", "steps": steps}],
+    }
+    cand_ok = yaml.safe_load(yaml.safe_dump(base))
+    cand_ok["phases"][0]["steps"].extend(
+        [
+            {
+                "id": "p.r11_code",
+                "status": "pending",
+                "agent": "software-engineer",
+                "depends_on": [prev],
+                "description": _description(),
+            },
+            {
+                "id": "p.r11_release_and_full_checks",
+                "status": "pending",
+                "agent": "devops-engineer",
+                "depends_on": ["p.r11_code"],
+                "description": _description(),
+            },
+        ]
+    )
+    cand_ok["phases"][0]["steps"][1]["depends_on"] = ["p.r11_release_and_full_checks"]
+    _, verdict_ok, _, _, _ = _run_adapter(tmp_path, base, cand_ok)
+    assert verdict_ok["decision"] == "approve", verdict_ok
+
+    # Spoofing a code repair step as `repair_release` still counts as code-repair depth,
+    # and > 24 total post-gate steps (even all refresh_wheels) is still rejected by step ceiling.
+    cand_25_refresh = yaml.safe_load(yaml.safe_dump(base))
+    p_steps = cand_25_refresh["phases"][0]["steps"]
+    cur = prev
+    for idx in range(6):
+        sid = f"p.extra_{idx}_refresh_wheels"
+        p_steps.append(
+            {
+                "id": sid,
+                "status": "pending",
+                "agent": "devops-engineer",
+                "depends_on": [cur],
+                "description": _description(),
+            }
+        )
+        cur = sid
+    _, verdict_cap, _, _, _ = _run_adapter(tmp_path, base, cand_25_refresh)
+    assert verdict_cap["decision"] == "reject"
+    assert "repair step count (25) exceeds runaway safety ceiling (24)" in verdict_cap["reason"]
+
+
 

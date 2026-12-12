@@ -68,6 +68,15 @@ _CONSOLIDATION_STEP_ID_RE = re.compile(
     r"(?:^|[._-])(?:consolidat|packag|bundle|sync[_-]bundle|stage[_-]clean|release)",
     re.IGNORECASE,
 )
+_PACKAGING_REFRESH_STEP_ID_RE = re.compile(
+    r"(?:^|[._-])(?:packag|bundle|sync[_-]bundle|stage[_-]clean|release|refresh[_-]wheels?|wheels?(?:$|[_-]))",
+    re.IGNORECASE,
+)
+_REPAIR_ACTION_STEP_ID_RE = re.compile(
+    r"(?:^|[._-])(?:repair|fix|remediat)",
+    re.IGNORECASE,
+)
+_DOC_ONLY_SUFFIXES = (".md", ".mdx", ".rst", ".txt")
 _ACTIVE_READONLY_REVIEWERS = frozenset(
     {
         "gate-reviewer",
@@ -102,20 +111,28 @@ _NON_PROD_SOURCE_SUFFIXES = (
 )
 
 
-def _concrete_mutable_prod_files(step: dict[str, Any]) -> set[str]:
+def _explicit_allowed_paths(step: dict[str, Any]) -> list[str]:
     desc = _step_contract_text(step)
     if not desc:
-        return set()
+        return []
     raw_items: list[str] = []
     for match in _ALLOWED_PATHS_INLINE_RE.finditer(desc):
         raw_items.extend(match.group(1).split(","))
     for match in _ALLOWED_PATHS_BLOCK_RE.finditer(desc):
         for line in match.group(1).splitlines():
             raw_items.append(re.sub(r"^\s*-\s*", "", line))
-    result: set[str] = set()
+    cleaned: list[str] = []
     for raw in raw_items:
         norm = raw.strip().strip("'\"` ").replace("\\", "/").lstrip("./")
-        if not norm or norm.endswith("/") or any(ch in norm for ch in "*?[]{}<>"):
+        if norm:
+            cleaned.append(norm)
+    return cleaned
+
+
+def _concrete_mutable_prod_files(step: dict[str, Any]) -> set[str]:
+    result: set[str] = set()
+    for norm in _explicit_allowed_paths(step):
+        if norm.endswith("/") or any(ch in norm for ch in "*?[]{}<>"):
             continue
         low = norm.lower()
         name = low.rsplit("/", 1)[-1]
@@ -133,6 +150,28 @@ def _concrete_mutable_prod_files(step: dict[str, Any]) -> set[str]:
             continue
         result.add(norm)
     return result
+
+
+def _is_non_code_post_gate_refresh(step: dict[str, Any]) -> bool:
+    """Return True for mechanical artifact/release refresh or pure-doc sync steps.
+
+    Such steps still count toward _MAX_POST_GATE_REPAIR_STEPS (preventing unbounded
+    loops) and preserve transitive DAG edges, while contributing weight 0 to
+    code-repair wave depth so paired `repair_wK -> refresh_wheels_wK` waves do not
+    double-count against the 12-wave code-repair ceiling.
+    """
+    raw_id = str(step.get("id") or "")
+    if _PACKAGING_REFRESH_STEP_ID_RE.search(raw_id) and not _REPAIR_ACTION_STEP_ID_RE.search(raw_id):
+        return True
+    paths = _explicit_allowed_paths(step)
+    if not paths:
+        return False
+    return all(
+        not p.endswith("/")
+        and not any(ch in p for ch in "*?[]{}<>")
+        and p.lower().endswith(_DOC_ONLY_SUFFIXES)
+        for p in paths
+    )
 
 
 def _concurrent_prod_file_collisions(
@@ -197,7 +236,8 @@ def _load_plan(data: bytes, label: str) -> dict[str, Any]:
     except UnicodeDecodeError as exc:
         raise AdmissionRejected(f"{label} Plan is not UTF-8") from exc
     try:
-        value = yaml.safe_load(decoded)
+        loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+        value = yaml.load(decoded, Loader=loader)
     except yaml.YAMLError as exc:
         raise AdmissionRejected(f"{label} Plan is invalid YAML") from exc
     if not isinstance(value, dict):
@@ -395,7 +435,13 @@ def _writable_dag_depth(
             for dep in (raw_deps or [])
             if (dep_idx := refs.get(dep)) is not None and dep_idx != idx
         ]
-        weight = 1 if (idx in target_indices and _is_writable_step(step)) else 0
+        is_post_gate_filter = included_indices is not None
+        counts_for_depth = (
+            idx in target_indices
+            and _is_writable_step(step)
+            and not (is_post_gate_filter and _is_non_code_post_gate_refresh(step))
+        )
+        weight = 1 if counts_for_depth else 0
         next_stack = active_stack | {idx}
         best_upstream = max((visit(dep_idx, next_stack) for dep_idx in dep_indices), default=0)
         total = weight + best_upstream
