@@ -70,6 +70,7 @@ def test_baseline_six_slots_and_active_personas() -> None:
     expected_slots = {
         "default",
         "frontier",
+        "specialist",
         "coder",
         "auditor_deep",
         "auditor_graph",

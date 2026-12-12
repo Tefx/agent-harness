@@ -137,7 +137,16 @@ def test_active_agents_reference_existing_models_and_variants() -> None:
 
     assert len(agents) == 21
     assert set(agents) == SPAWNING_PERSONAS | NON_SPAWNING_PERSONAS
-    assert set(models) == {"default", "frontier", "coder", "auditor_deep", "auditor_graph", "architect_design", "fast"}
+    assert set(models) == {
+        "default",
+        "frontier",
+        "specialist",
+        "coder",
+        "auditor_deep",
+        "auditor_graph",
+        "architect_design",
+        "fast",
+    }
     for alias, model_id in models.items():
         assert isinstance(alias, str) and alias
         assert isinstance(model_id, str) and MODEL_ID.fullmatch(model_id), alias
