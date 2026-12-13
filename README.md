@@ -84,7 +84,7 @@ Slash commands package multi-step protocols as reusable entrypoints. **All revie
 
 | Command | Arguments & Default Mode | When to Use in the Lifecycle |
 |---|---|---|
-| `/explore` | `[no-review] [doc] [idea, question, or goal]` *(explore/converge)* | Ground codebase & external prior art, consult domain specialists (`uiux-designer`, `archimedes`, `researcher`), and compare orthogonal options or converge a proposal before execution |
+| `/explore` | `[no-review] [doc] [idea, question, or goal]` *(explore/converge)* | Compare options against the codebase and prior art. The [architect's consultation rules](agents/software-architect.contract-boundary.md#architecture--audit-workflow) select relevant roles; `no-review` skips delegation. |
 | `/plan-dispatch` | `[peer \| local \| remote \| plan-only] [no-review] [notes]` | Lock unreviewed `Tier 2` contracts + pre-review automatically when needed, compile a Vectl DAG via `vectl-planner` when warranted, and hand off execution to `vectl-orchestrator` |
 | `/delta-review` | `[base..head, commit, path, or proposal] [fix]` *(read-only default)* | Audit working-tree diffs, latest substantive commits, or in-session patch proposals across their 1-hop caller/peer/consumer subgraph |
 | `/issue-sweep` | `[symptom or bug] [fix]` *(read-only default)* | Falsify a runtime symptom's root mechanism and sweep all same-mechanism siblings across $(D, S, E)$ in one pass |
