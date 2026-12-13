@@ -28,7 +28,7 @@ When deeper inspection is needed, on-demand skills (`contract-and-simplicity`, `
 Conversation history is a poor state machine for multi-module engineering, yet creating a formal plan for a two-line fix wastes context. Overhead scales strictly with topological complexity:
 
 - **Tier 0 — Mechanical Sync & Release**: Version bumps, packaging, and config/doc syncs execute directly with zero plan mutations.
-- **Tier 1 — Single-Cluster Point Fix ($\le 3$ production files, $0$ cross-track dependencies)**: Dispatches one specialist engineer in an isolated worktree with direct diff and test verification—no plan ceremony or separate phase gate.
+- **Tier 1 — Settled local change (one owner, up to five cohesive same-stack production files, no cross-track dependencies or requested milestone gate; see `pi/AGENTS.md` §3)**: Dispatches one specialist engineer in an isolated worktree with direct diff and test verification—no plan ceremony or separate phase gate.
 - **Tier 2 — Milestone Features & Multi-Wave DAGs**: Compiles into an explicit **Vectl** Directed Acyclic Graph (`mcp/servers.json`) with two-regime working-set decomposition:
   - *Cohesive single-stack scope ($\le 5\text{–}6$ files, $\le 120\text{ KB}$)* stays in **one** implementation step so mechanism, callers, and tests share zero-loss context.
   - *Cross-module or larger scope* never fans out parallel workers against unwritten prose seams: **`Wave 1`** lands the compiled shared mechanism plus one unstubbed `Consumer(Producer(x))` tracer test first; **`Wave 2`** fans out disjoint policy, adapter, and UI slices (keeping single-compilation-unit native client targets cohesive and pulling reverse-dependency caller tests into `allowed_paths` upfront).
