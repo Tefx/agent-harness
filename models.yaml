@@ -7,7 +7,6 @@ frontier: openai/gpt-6.3-astra
 coder: openai/gpt-6.2-sol
 auditor_deep: openrouter/openai/gpt-6.2-sol
 auditor_graph: google-vertex/gemini-4-neon
-architect_design: google-vertex/gemini-4-carbon
 fast: google-vertex/gemini-4-hydrogen
 
 # Optional single-key OpenRouter routing example:
@@ -16,5 +15,4 @@ fast: google-vertex/gemini-4-hydrogen
 # coder: openrouter/openai/gpt-6.2-sol
 # auditor_deep: openrouter/openai/gpt-6.2-sol
 # auditor_graph: openrouter/google/gemini-4-neon
-# architect_design: openrouter/google/gemini-4-carbon
 # fast: openrouter/google/gemini-4-hydrogen

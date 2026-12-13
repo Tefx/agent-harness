@@ -143,7 +143,6 @@ def test_active_agents_reference_existing_models_and_variants() -> None:
         "coder",
         "auditor_deep",
         "auditor_graph",
-        "architect_design",
         "fast",
     }
     for alias, model_id in models.items():

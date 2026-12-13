@@ -51,7 +51,7 @@ Decidable boundaries belong in executable code; open-world design trade-offs bel
 Long-running work degrades when builders grade their own code or exploration noise accumulates in one window:
 
 - **Structured memory & clean subagents**: **Nunc** maintains revision-checked working-memory slots across compactions, while **Larva** isolates exploration, implementation, and adversarial verification in fresh subagent contexts.
-- **21 roles across 4 layers and 5 clusters**: Roles partition work by permission boundary, cognitive stance, model/thinking route, and output contract rather than corporate titles. In the chart below, `orchestrator` and `planner` denote `vectl-orchestrator` and `vectl-planner`, and each card shows its default resolved model and thinking level from `models.yaml` + `agents.yaml`:
+- **21 roles across 4 layers and 5 clusters**: Roles partition work by permission boundary, cognitive stance, model/thinking route, and output contract rather than corporate titles. In the chart below, `orchestrator` and `planner` denote `vectl-orchestrator` and `vectl-planner`, and model labels are illustrative. See [`agents.yaml`](agents.yaml) and [`models.yaml`](models.yaml) for current defaults:
   1. *General Coordination & System Governance (2)*: `general` for daily cross-domain coordination; `forgemaster` for governing roles, skills, commands, routing, and harness evolution.
   2. *Architecture, Science & Design (3)*: `software-architect` for cross-module static contracts, supported by `archimedes` (physical modeling, numerical optimization, AI/ML derivations) and `uiux-designer` (visual direction, layout hierarchy, interaction tokens).
   3. *Planning & Orchestration (2)*: `vectl-orchestrator` owns plan lifecycle, isolated worktree dispatch, and Git integration; `vectl-planner` compiles settled obligations into conflict-free dependency DAGs.
@@ -147,15 +147,14 @@ uv run pytest
 
 ## Capability Slots (`models.yaml`)
 
-Every role in `agents.yaml` binds to one of six semantic slots in `models.yaml` (which also includes a commented single-key OpenRouter template), decoupling role contracts from vendor model IDs:
+Every role in `agents.yaml` binds to one of five semantic slots in `models.yaml` (which also includes a commented single-key OpenRouter template), decoupling role contracts from vendor model IDs:
 
 | Slot | Role in the Stack | Default Target |
 |---|---|---|
-| `frontier` | Deep systems invariants, mathematical derivations, design-system & stateful hardware synthesis, technical escalation | `openai/gpt-6.3-astra` |
+| `frontier` | Architecture, harness governance, scientific modeling, UI and hardware design, technical escalation | `openai/gpt-6.3-astra` |
 | `coder` (`default`) | Domain implementation, runtime verification, contract parity | `openai/gpt-6.2-sol` |
 | `auditor_deep` | Long-context vertical pathway, UI/UX, and phase-gate audits | `openrouter/openai/gpt-6.2-sol` |
-| `auditor_graph` | Horizontal consistency matrices, DAG planning, harness governance | `google-vertex/gemini-4-neon` |
-| `architect_design` | Long-horizon system architecture and human-gateway contract arbitration | `google-vertex/gemini-4-carbon` |
+| `auditor_graph` | Horizontal consistency matrices, DAG planning | `google-vertex/gemini-4-neon` |
 | `fast` | Low-latency orchestration, general routing, scoped execution | `google-vertex/gemini-4-hydrogen` |
 
 ## Repository Layout
@@ -172,7 +171,7 @@ agent-harness/
 ├── skills/                    # On-demand lenses (contract-and-simplicity, dse-closure, harness-rsi, system-rewrite)
 ├── agents/                    # 21 role contracts partitioned by stance and tool authority
 ├── agents.yaml                # Role-to-slot, variant, and thinking-budget assignments
-├── models.yaml                # Six semantic model capability slots
+├── models.yaml                # Five semantic model capability slots
 ├── mcp/servers.json           # Canonical Vectl MCP declaration
 ├── scripts/                   # Deterministic build.py and sync_larva.py compilers
 ├── docs/                      # Architecture, configuration/authoring, and testing guides

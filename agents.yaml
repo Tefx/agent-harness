@@ -13,13 +13,13 @@ agents:
     model: fast
     thinking: high
   forgemaster:
-    model: auditor_graph
+    model: frontier
     variant: evidence-driven
     thinking: high
 
   # ── 2. Architecture, Science & Design (3) ──
   software-architect:
-    model: architect_design
+    model: frontier
     variant: contract-boundary
     thinking: medium
   archimedes:

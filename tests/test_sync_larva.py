@@ -29,7 +29,6 @@ def _write_fixture_repo(
             "coder: provider/sol\n"
             "auditor_deep: provider/auditor-deep\n"
             "auditor_graph: provider/auditor-graph\n"
-            "architect_design: provider/architect\n"
             "fast: provider/fast\n"
         )
     (root / "models.yaml").write_text(models_yaml)
@@ -65,7 +64,7 @@ def _permits(policy: dict[str, list[str]], tool: str) -> bool:
     )
 
 
-def test_baseline_six_slots_and_active_personas() -> None:
+def test_baseline_slots_and_active_personas() -> None:
     models = yaml.safe_load((ROOT / "models.yaml").read_text())
     expected_slots = {
         "default",
@@ -73,13 +72,20 @@ def test_baseline_six_slots_and_active_personas() -> None:
         "coder",
         "auditor_deep",
         "auditor_graph",
-        "architect_design",
         "fast",
     }
     assert expected_slots == set(models)
 
     config = module.load_configuration(ROOT, None)
     assert config.active
+    for ident, slot, thinking in (
+        ("forgemaster", "frontier", "high"),
+        ("software-architect", "frontier", "medium"),
+        ("vectl-planner", "auditor_graph", "high"),
+        ("general", "fast", "high"),
+    ):
+        spec = config.active[ident].spec
+        assert (spec["model"], spec["thinking"]) == (models[slot], thinking), ident
     assert set(config.thinking["personas"]) == set(config.active)
     assert set(config.tools["personas"]) == set(config.active)
     assert config.thinking["schema_version"] == 1
