@@ -98,7 +98,7 @@ def test_overlay_install_then_public_reconciles_only_managed_assets(isolated_har
     settings = get(pi / "settings.json")
     assert settings["hostIdentity"] == "fixture-host"
     assert settings["nunc"] == {"extra": True} and "theme" not in settings
-    assert settings["packages"] == ["npm:pi-larva@^0.9.1", "npm:pi-nunc@^0.6.0", str(home / "local-plugin")]
+    assert settings["packages"] == ["npm:pi-larva@^0.9.1", "npm:pi-nunc@^0.7.0", str(home / "local-plugin")]
     assert get(pi / "trust.json") == {str(home / "projects"): False, str(home / "new-project"): True, "/custom": True}
     servers = get(pi / "mcp.json")["mcpServers"]
     assert set(servers) == {"local", "old-custom", "gateway", "vectl"}
@@ -250,7 +250,7 @@ def test_install_updates_outdated_npm_package_and_prunes_only_dead_children(isol
     env.update(PATH=str(bin_dir), PI_OFFLINE="0")
     modules = pi / "npm/node_modules"
     put(modules / "pi-larva/package.json", {"version": "0.8.9"})
-    put(modules / "pi-nunc/package.json", {"version": "0.6.1"})
+    put(modules / "pi-nunc/package.json", {"version": "0.7.0"})
 
     runtime = home / ".pi/larva/runtime"
     with subprocess.Popen([sys.executable, "-c", "pass"], env=env) as child:
@@ -266,8 +266,12 @@ def test_install_updates_outdated_npm_package_and_prunes_only_dead_children(isol
     assert (home / "update-log").read_text().splitlines() == ["update", "--extensions"]
     assert not dead.exists() and live.is_dir() and malformed.is_dir() and symlink.is_symlink()
     put(modules / "pi-larva/package.json", {"version": "0.9.1"})
+    put(modules / "pi-nunc/package.json", {"version": "0.6.0"})
     run(root, env, "build.py", "--no-overlay", "--install")
-    assert (home / "update-log").read_text().splitlines() == ["update", "--extensions"]
+    assert (home / "update-log").read_text().splitlines() == ["update", "--extensions"] * 2
+    put(modules / "pi-nunc/package.json", {"version": "0.7.0"})
+    run(root, env, "build.py", "--no-overlay", "--install")
+    assert (home / "update-log").read_text().splitlines() == ["update", "--extensions"] * 2
 
 
 def test_install_reconciles_host_scoped_skills_and_mcp_servers_across_hosts(isolated_harness) -> None:
