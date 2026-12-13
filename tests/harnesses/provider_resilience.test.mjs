@@ -476,7 +476,9 @@ test("a deferred Larva settle cannot cross session, leaf or lifecycle boundaries
   }
 });
 
-test("agent_settled applies 220K threshold for 400K-window GPT models and 260K threshold for 1M-window models across all interactive personas", async () => {
+test("agent_settled applies 200K threshold for 400K-window GPT models and 260K threshold for 1M-window models across all interactive personas", async () => {
+  assert.equal(MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS, 200_000);
+  assert.equal(LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS, 260_000);
   // 400K-window model (`openai/gpt-6.2-sol` / `astra`)
   const gpt = setupExtension({
     contextWindow: 400_000,
@@ -491,7 +493,7 @@ test("agent_settled applies 220K threshold for 400K-window GPT models and 260K t
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(gpt.compactCalls.length, 1);
 
-  // 1M-window model (`gemini-4-*` / `openrouter/openai/gpt-6.2-*`) does NOT compact at 220,001, compacts above 260,000
+  // 1M-window model (`gemini-4-*` / `openrouter/openai/gpt-6.2-*`) does NOT compact at 220,000, compacts above 260,000
   const large = setupExtension({
     contextWindow: 1_050_000,
     tokens: MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS + 20_000,
@@ -1153,7 +1155,7 @@ test("idle compaction skips uncompactable post-compaction floors, Nunc carrier-o
   // 1. R (~12K) < keepRecentTokens (20K): canPrepare is false -> zero `Nothing to compact` calls
   const shortReadiness = inspectIdleCompactionReadiness(sm.getBranch(), {
     enabled: true,
-    reserveTokens: 80_000,
+    reserveTokens: 144_000,
     keepRecentTokens: 20_000,
   });
   assert.deepEqual(shortReadiness, { canPrepare: false, retireableTokens: 0 });
@@ -1171,7 +1173,7 @@ test("idle compaction skips uncompactable post-compaction floors, Nunc carrier-o
       idleCompactCooldownMs: 60_000,
       getCompactionSettings: () => ({
         enabled: settingsEnabled,
-        reserveTokens: 80_000,
+        reserveTokens: 144_000,
         keepRecentTokens: 20_000,
       }),
       now: () => fakeNow,
@@ -1201,7 +1203,7 @@ test("idle compaction skips uncompactable post-compaction floors, Nunc carrier-o
   state.tokens = 242_000;
   const subBatchReadiness = inspectIdleCompactionReadiness(sm.getBranch(), {
     enabled: true,
-    reserveTokens: 80_000,
+    reserveTokens: 144_000,
     keepRecentTokens: 20_000,
   });
   assert.equal(subBatchReadiness.canPrepare, true);

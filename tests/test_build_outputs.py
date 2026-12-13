@@ -41,12 +41,29 @@ def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_
         ("google-vertex/gemini-4-carbon", 1_048_576),
         ("google-vertex/gemini-4-hydrogen", 1_048_576),
         ("google-vertex/gemini-4-neon", 1_048_576),
+        ("openrouter/openai/gpt-6.1-sol", 1_050_000),
         ("openrouter/openai/gpt-6.2-astra", 1_050_000),
         ("openrouter/openai/gpt-6.2-sol", 1_050_000),
         ("openrouter/openai/gpt-6.3-astra", 1_050_000),
     ):
         trigger = window - overrides[model_key]["reserveTokens"]
         assert 350_000 <= trigger <= 400_000, (model_key, trigger)
+    assert {
+        model_key: window - overrides[model_key]["reserveTokens"]
+        for model_key, window in (
+            ("openai/gpt-6.1-sol", 272_000),
+            ("openai/gpt-6.2-astra", 400_000),
+            ("openai/gpt-6.2-sol", 400_000),
+            ("openai/gpt-6.3-astra", 400_000),
+            ("openrouter/x-ai/grok-4.7", 500_000),
+        )
+    } == {
+        "openai/gpt-6.1-sol": 240_000,
+        "openai/gpt-6.2-astra": 256_000,
+        "openai/gpt-6.2-sol": 256_000,
+        "openai/gpt-6.3-astra": 256_000,
+        "openrouter/x-ai/grok-4.7": 190_000,
+    }
     assert settings["packages"] == [
         "npm:pi-larva@^0.9.1", "npm:pi-nunc@^0.6.0",
     ]
