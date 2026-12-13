@@ -1,9 +1,22 @@
 import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+  buildSessionProjection,
+  DEFAULT_COMPACTION_SETTINGS,
+  estimateTokens,
+  getAgentDir,
+  sessionEntryToContextMessages,
+  SettingsManager,
+  type CompactionSettings,
+  type ExtensionAPI,
+  type ExtensionContext,
+  type ProjectedSessionEntry,
+  type SessionEntry,
+} from "@earendil-works/pi-coding-agent";
 
 export const LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS = 260_000;
 export const MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS = 220_000;
 export const LARGE_WINDOW_MIN_CONTEXT_TOKENS = 800_000;
+export const IDLE_COMPACT_MIN_RETIRE_TOKENS = 40_000;
 export const IDLE_COMPACT_COOLDOWN_MS = 60_000;
 export const IDLE_SETTLE_DELAY_MS = 50;
 export const MAX_SILENT_STOP_RETRIES = 2;
@@ -384,6 +397,191 @@ export function resolveIdleCompactThresholdTokens(
     : MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS;
 }
 
+export type IdleCompactionReadiness = {
+  canPrepare: boolean;
+  retireableTokens: number;
+};
+
+type ProjectedCompactionMessage = ProjectedSessionEntry["messages"][number];
+
+function isCompactionCutPointMessage(message: ProjectedCompactionMessage): boolean {
+  switch (message.role) {
+    case "user":
+    case "assistant":
+    case "bashExecution":
+    case "custom":
+    case "branchSummary":
+    case "compactionSummary":
+      return true;
+    default:
+      return false;
+  }
+}
+
+function isCompactionTurnStartMessage(message: ProjectedCompactionMessage): boolean {
+  switch (message.role) {
+    case "user":
+    case "bashExecution":
+    case "custom":
+    case "branchSummary":
+    case "compactionSummary":
+      return true;
+    default:
+      return false;
+  }
+}
+
+function getProjectedEntryMessagesForCompaction(entry: ProjectedSessionEntry): ProjectedCompactionMessage[] {
+  if (entry.sourceEntry.type === "compaction") return [];
+  return entry.messages.filter((message) => message.role !== "system");
+}
+
+function isNuncMemoryCarrierMessage(message: ProjectedCompactionMessage): boolean {
+  return message.role === "custom" && (message as { customType?: unknown }).customType === "nunc-memory";
+}
+
+export function inspectIdleCompactionReadiness(
+  pathEntries: readonly SessionEntry[],
+  settings: CompactionSettings = DEFAULT_COMPACTION_SETTINGS,
+): IdleCompactionReadiness {
+  if (
+    !settings.enabled ||
+    pathEntries.length === 0 ||
+    pathEntries[pathEntries.length - 1]?.type === "compaction"
+  ) {
+    return { canPrepare: false, retireableTokens: 0 };
+  }
+
+  const projection = buildSessionProjection(pathEntries as SessionEntry[]);
+  const projectedEntries = projection.entries;
+  const prevCompactionIndex = projectedEntries.findIndex(
+    (entry) => entry.sourceEntry.type === "compaction" && entry.messages.length > 0,
+  );
+  const boundaryStart = prevCompactionIndex >= 0 ? prevCompactionIndex + 1 : 0;
+  const boundaryEnd = projectedEntries.length;
+
+  const cutPoints: number[] = [];
+  for (let i = boundaryStart; i < boundaryEnd; i += 1) {
+    const entry = projectedEntries[i];
+    if (entry.sourceEntry.type !== "compaction" && entry.messages.some(isCompactionCutPointMessage)) {
+      cutPoints.push(i);
+    }
+  }
+
+  let cutIndex = cutPoints.length > 0 ? cutPoints[0] : boundaryStart;
+  if (cutPoints.length > 0) {
+    let accumulatedTokens = 0;
+    let exceededBudget = false;
+    for (let i = boundaryEnd - 1; i >= boundaryStart; i -= 1) {
+      const messageTokens = projectedEntries[i].messages.reduce((sum, message) => sum + estimateTokens(message), 0);
+      if (messageTokens === 0) continue;
+      accumulatedTokens += messageTokens;
+      if (accumulatedTokens >= settings.keepRecentTokens) {
+        exceededBudget = true;
+        cutIndex = cutPoints.find((candidate) => candidate >= i) ?? cutPoints[cutPoints.length - 1];
+        break;
+      }
+    }
+
+    const suffix = projectedEntries.slice(cutIndex + 1, boundaryEnd);
+    const isIntrinsicallyVisible = (entry: ProjectedSessionEntry) =>
+      entry.sourceEntry.type !== "context_edit" && sessionEntryToContextMessages(entry.sourceEntry).length > 0;
+    const isOmitted = (entry: ProjectedSessionEntry) =>
+      isIntrinsicallyVisible(entry) && entry.messages.length === 0;
+    const omittedSuffixIds = new Set(suffix.filter(isOmitted).map((entry) => entry.sourceEntry.id));
+    const hasExternalReplacement = suffix.some(
+      (entry) =>
+        entry.sourceEntry.type === "context_edit" &&
+        entry.sourceEntry.replacement !== null &&
+        !omittedSuffixIds.has(entry.sourceEntry.targetId),
+    );
+    const isRecoveryOmissionSuffix =
+      exceededBudget &&
+      !hasExternalReplacement &&
+      suffix.some(
+        (entry) =>
+          entry.sourceEntry.type === "message" &&
+          entry.sourceEntry.message.role === "assistant" &&
+          isOmitted(entry),
+      ) &&
+      suffix.every(
+        (entry) =>
+          entry.sourceEntry.type !== "compaction" && (!isIntrinsicallyVisible(entry) || isOmitted(entry)),
+      );
+    if (isRecoveryOmissionSuffix) {
+      cutIndex += 1;
+    }
+
+    while (cutIndex > boundaryStart) {
+      const previous = projectedEntries[cutIndex - 1];
+      if (previous.sourceEntry.type === "compaction" || previous.messages.length > 0) break;
+      cutIndex -= 1;
+    }
+  }
+
+  const firstKeptEntry = projectedEntries[cutIndex]?.sourceEntry;
+  if (!firstKeptEntry?.id) {
+    return { canPrepare: false, retireableTokens: 0 };
+  }
+
+  const startsTurn =
+    projectedEntries[cutIndex].sourceEntry.type !== "compaction" &&
+    projectedEntries[cutIndex].messages.some(isCompactionTurnStartMessage);
+  let turnStartIndex = -1;
+  if (!startsTurn) {
+    for (let i = cutIndex; i >= boundaryStart; i -= 1) {
+      if (
+        projectedEntries[i].sourceEntry.type !== "compaction" &&
+        projectedEntries[i].messages.some(isCompactionTurnStartMessage)
+      ) {
+        turnStartIndex = i;
+        break;
+      }
+    }
+  }
+
+  const isSplitTurn = !startsTurn && turnStartIndex !== -1;
+  const historyEnd = isSplitTurn ? turnStartIndex : cutIndex;
+  const messagesToSummarize = projectedEntries
+    .slice(boundaryStart, historyEnd)
+    .flatMap(getProjectedEntryMessagesForCompaction);
+  const turnPrefixMessages = isSplitTurn
+    ? projectedEntries.slice(turnStartIndex, cutIndex).flatMap(getProjectedEntryMessagesForCompaction)
+    : [];
+  if (messagesToSummarize.length === 0 && turnPrefixMessages.length === 0) {
+    return { canPrepare: false, retireableTokens: 0 };
+  }
+
+  const nonCarrierToRetire = [...messagesToSummarize, ...turnPrefixMessages].filter(
+    (message) => !isNuncMemoryCarrierMessage(message),
+  );
+  const nonCarrierKept = projectedEntries
+    .slice(cutIndex, boundaryEnd)
+    .flatMap(getProjectedEntryMessagesForCompaction)
+    .filter((message) => !isNuncMemoryCarrierMessage(message));
+  if (nonCarrierToRetire.length === 0 || nonCarrierKept.length === 0) {
+    return { canPrepare: true, retireableTokens: 0 };
+  }
+
+  const retireableTokens = nonCarrierToRetire.reduce((sum, message) => sum + estimateTokens(message), 0);
+  return { canPrepare: true, retireableTokens };
+}
+
+function resolveHostCompactionSettings(
+  ctx: Pick<ExtensionContext, "cwd" | "model"> & { isProjectTrusted?: () => boolean },
+): CompactionSettings | null {
+  if (typeof ctx.cwd !== "string" || ctx.cwd.length === 0) {
+    return DEFAULT_COMPACTION_SETTINGS;
+  }
+  try {
+    const projectTrusted = typeof ctx.isProjectTrusted === "function" ? ctx.isProjectTrusted() : false;
+    const manager = SettingsManager.create(ctx.cwd, getAgentDir(), { projectTrusted });
+    return manager.getCompactionSettings(ctx.model);
+  } catch {
+    return null;
+  }
+}
+
 type DeferredSettle = { ctx: ExtensionContext; sessionId: string; contextLeafId: string };
 
 type LarvaRuntimeState = {
@@ -399,7 +597,9 @@ function larvaFleetIdle(state: LarvaRuntimeState): boolean {
 
 export type ProviderResilienceOptions = {
   idleCompactCooldownMs?: number;
+  idleCompactMinRetireTokens?: number;
   idleSettleDelayMs?: number;
+  getCompactionSettings?: (ctx: ExtensionContext) => CompactionSettings | null;
   now?: () => number;
 };
 
@@ -409,7 +609,9 @@ export default function providerResilienceExtension(
   options: ProviderResilienceOptions = {},
 ) {
   const idleCompactCooldownMs = options.idleCompactCooldownMs ?? IDLE_COMPACT_COOLDOWN_MS;
+  const idleCompactMinRetireTokens = options.idleCompactMinRetireTokens ?? IDLE_COMPACT_MIN_RETIRE_TOKENS;
   const idleSettleDelayMs = options.idleSettleDelayMs ?? IDLE_SETTLE_DELAY_MS;
+  const getCompactionSettings = options.getCompactionSettings ?? resolveHostCompactionSettings;
   const getNow = options.now ?? Date.now;
 
   let silentStopRetries = 0;
@@ -736,6 +938,17 @@ export default function providerResilienceExtension(
       const tokens = ctx.getContextUsage()?.tokens ?? 0;
       if (tokens <= thresholdTokens) return;
       if (currentContextLeafId === lastCompactLeafId) return;
+      if (typeof ctx.sessionManager.getBranch !== "function") return;
+
+      const compactionSettings = getCompactionSettings(ctx);
+      if (!compactionSettings || !compactionSettings.enabled) return;
+      const readiness = inspectIdleCompactionReadiness(
+        ctx.sessionManager.getBranch(),
+        compactionSettings,
+      );
+      if (!readiness.canPrepare || readiness.retireableTokens < idleCompactMinRetireTokens) {
+        return;
+      }
 
       const now = getNow();
       const elapsed = now - lastCompactAttemptAt;

@@ -8,7 +8,7 @@ const root = process.env.PI_PACKAGE_ROOT;
 if (!root) throw new Error("Set PI_PACKAGE_ROOT to the installed Pi package directory.");
 
 const require = createRequire(resolve(root, "package.json"));
-const { createEventBus } = await import(resolve(root, "dist/index.js"));
+const { createEventBus, SessionManager } = await import(resolve(root, "dist/index.js"));
 const { createJiti } = require("jiti");
 const jiti = createJiti(import.meta.url, {
   alias: {
@@ -22,8 +22,10 @@ const { isContextOverflow, isRetryableAssistantError } = await jiti.import("@ear
 const mod = await jiti.import(fileURLToPath(new URL("../../pi/extensions/provider-resilience/index.ts", import.meta.url)));
 const {
   default: providerResilienceExtension,
+  IDLE_COMPACT_MIN_RETIRE_TOKENS,
   LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS,
   MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS,
+  inspectIdleCompactionReadiness,
   isLarvaSubagentProcess,
   resolveEffectiveContextLeafId,
   resolveIdleCompactThresholdTokens,
@@ -32,10 +34,63 @@ const {
   hasNonEmptyTextOrToolCall,
 } = mod;
 
+function buildDefaultCompactionReadyBranch(leafId) {
+  const ts = "2026-12-13T00:00:00.000Z";
+  const retireChars = "r".repeat((IDLE_COMPACT_MIN_RETIRE_TOKENS + 5_000) * 4);
+  const keepChars = "k".repeat(25_000 * 4);
+  return [
+    {
+      type: "message",
+      id: "turn-1-user",
+      parentId: null,
+      timestamp: ts,
+      message: { role: "user", content: [{ type: "text", text: "Earlier task" }], timestamp: 1 },
+    },
+    {
+      type: "message",
+      id: "turn-1-assistant",
+      parentId: "turn-1-user",
+      timestamp: ts,
+      message: {
+        role: "assistant",
+        provider: "google-vertex",
+        api: "google-vertex",
+        model: "gemini-4-hydrogen",
+        stopReason: "stop",
+        content: [{ type: "text", text: retireChars }],
+        timestamp: 2,
+      },
+    },
+    {
+      type: "message",
+      id: "turn-2-user",
+      parentId: "turn-1-assistant",
+      timestamp: ts,
+      message: { role: "user", content: [{ type: "text", text: "Recent task" }], timestamp: 3 },
+    },
+    {
+      type: "message",
+      id: leafId || "turn-2-assistant",
+      parentId: "turn-2-user",
+      timestamp: ts,
+      message: {
+        role: "assistant",
+        provider: "google-vertex",
+        api: "google-vertex",
+        model: "gemini-4-hydrogen",
+        stopReason: "stop",
+        content: [{ type: "text", text: keepChars }],
+        timestamp: 4,
+      },
+    },
+  ];
+}
+
 function setupExtension({
   sessionId = "sess-1",
   leafId = "leaf-1",
   entries = undefined,
+  branch = undefined,
   tokens = 0,
   idle = true,
   pendingMessages = false,
@@ -50,6 +105,7 @@ function setupExtension({
     sessionId,
     leafId,
     entries,
+    branch,
     tokens,
     idle,
     pendingMessages,
@@ -86,6 +142,11 @@ function setupExtension({
       getSessionId: () => state.sessionId,
       getLeafId: () => state.leafId,
       getEntry: (id) => (state.entries ? state.entries.get(id) : undefined),
+      getBranch: () => {
+        if (typeof state.branch === "function") return state.branch();
+        if (Array.isArray(state.branch)) return state.branch;
+        return buildDefaultCompactionReadyBranch(resolveEffectiveContextLeafId(ctx.sessionManager));
+      },
     },
     isIdle: () => state.idle,
     hasPendingMessages: () => state.pendingMessages,
@@ -1049,4 +1110,135 @@ test("idle compaction ignores non-context usage/label/session_info leaf advances
   await emit("session_compact", { reason: "manual" });
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(compactCalls.length, 2);
+});
+
+test("idle compaction skips uncompactable post-compaction floors, Nunc carrier-only tails, disabled settings, and sub-batch deltas without burning cooldown", async () => {
+  const sm = SessionManager.inMemory("/tmp/dlt-architect");
+  // Simulate bloated static tool schemas (~215K tokens) + recent compaction so total tokens > 220K
+  // while uncompacted tail R is < keepRecentTokens (20,000), matching DiffLiquidTwin software-architect.
+  sm.appendMessage({
+    role: "system",
+    content: "",
+    sections: { preamble: "System", project_context: "p".repeat(40_000) },
+    toolsAdded: [{ name: "mcp__tela__teams_create_team_channel", description: "d".repeat(200_000), parameters: {} }],
+    timestamp: 1,
+  });
+  sm.appendMessage({ role: "user", content: [{ type: "text", text: "Initial turn" }], timestamp: 2 });
+  const keptStartId = sm.appendMessage({
+    role: "user",
+    content: [{ type: "text", text: "Kept turn after compaction" }],
+    timestamp: 3,
+  });
+  sm.appendMessage({
+    role: "assistant",
+    provider: "openai",
+    api: "openai-responses",
+    model: "gpt-6.3-astra",
+    stopReason: "stop",
+    content: [{ type: "text", text: "a".repeat(12_000 * 4) }],
+    timestamp: 4,
+  });
+  sm.appendCompaction("Nunc memory summary", keptStartId, 264_030, { nunc: { slots: [] } }, true);
+  sm.appendMessage({ role: "user", content: [{ type: "text", text: "Short follow-up" }], timestamp: 5 });
+  const shortLeafId = sm.appendMessage({
+    role: "assistant",
+    provider: "openai",
+    api: "openai-responses",
+    model: "gpt-6.3-astra",
+    stopReason: "stop",
+    content: [{ type: "text", text: "Short reply" }],
+    timestamp: 6,
+  });
+
+  // 1. R (~12K) < keepRecentTokens (20K): canPrepare is false -> zero `Nothing to compact` calls
+  const shortReadiness = inspectIdleCompactionReadiness(sm.getBranch(), {
+    enabled: true,
+    reserveTokens: 80_000,
+    keepRecentTokens: 20_000,
+  });
+  assert.deepEqual(shortReadiness, { canPrepare: false, retireableTokens: 0 });
+
+  let fakeNow = 50_000;
+  let settingsEnabled = true;
+  const { emit, state, compactCalls } = setupExtension({
+    sessionId: sm.getSessionId(),
+    leafId: shortLeafId,
+    branch: () => sm.getBranch(),
+    contextWindow: 400_000,
+    tokens: 229_313,
+    options: {
+      idleSettleDelayMs: 10,
+      idleCompactCooldownMs: 60_000,
+      getCompactionSettings: () => ({
+        enabled: settingsEnabled,
+        reserveTokens: 80_000,
+        keepRecentTokens: 20_000,
+      }),
+      now: () => fakeNow,
+    },
+  });
+
+  await emit("agent_settled", { aborted: false });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(compactCalls.length, 0);
+
+  // 2. Large `nunc-memory` carrier in R must NOT masquerade as retireable conversation history
+  sm.appendCustomMessageEntry(
+    "nunc-memory",
+    "m".repeat((IDLE_COMPACT_MIN_RETIRE_TOKENS + 10_000) * 4),
+    false,
+  );
+  sm.appendMessage({ role: "user", content: [{ type: "text", text: "Small turn after memory patch" }], timestamp: 7 });
+  state.leafId = sm.appendMessage({
+    role: "assistant",
+    provider: "openai",
+    api: "openai-responses",
+    model: "gpt-6.3-astra",
+    stopReason: "stop",
+    content: [{ type: "text", text: "k".repeat(22_000 * 4) }],
+    timestamp: 8,
+  });
+  state.tokens = 242_000;
+  const subBatchReadiness = inspectIdleCompactionReadiness(sm.getBranch(), {
+    enabled: true,
+    reserveTokens: 80_000,
+    keepRecentTokens: 20_000,
+  });
+  assert.equal(subBatchReadiness.canPrepare, true);
+  assert.ok(subBatchReadiness.retireableTokens < IDLE_COMPACT_MIN_RETIRE_TOKENS);
+
+  fakeNow = 50_100;
+  await emit("agent_settled", { aborted: false });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(compactCalls.length, 0);
+
+  // 3. Once genuine conversation history in B reaches IDLE_COMPACT_MIN_RETIRE_TOKENS:
+  //    disabled compaction still skips; enabled compaction fires immediately without phantom cooldown!
+  sm.appendMessage({
+    role: "user",
+    content: [{ type: "text", text: "u".repeat(30_000 * 4) }],
+    timestamp: 9,
+  });
+  state.leafId = sm.appendMessage({
+    role: "assistant",
+    provider: "openai",
+    api: "openai-responses",
+    model: "gpt-6.3-astra",
+    stopReason: "stop",
+    content: [{ type: "text", text: "k".repeat(22_000 * 4) }],
+    timestamp: 10,
+  });
+  state.tokens = 285_000;
+
+  settingsEnabled = false;
+  fakeNow = 50_200;
+  await emit("agent_settled", { aborted: false });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(compactCalls.length, 0);
+
+  settingsEnabled = true;
+  fakeNow = 50_300;
+  await emit("agent_settled", { aborted: false });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(compactCalls.length, 1);
 });
