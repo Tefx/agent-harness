@@ -29,7 +29,7 @@ def test_subagent_runtime_sources_have_valid_shape_and_activation():
     allowed_root_keys = {"default_persona", "switch_mode", "confirm_timeout_ms", "subagent", "gc"}
     assert {"default_persona", "switch_mode", "subagent"} <= set(config) <= allowed_root_keys
     assert config["default_persona"] == "general"
-    assert config["switch_mode"] in {"manual", "confirm", "auto", "free"}
+    assert config["switch_mode"] == "confirm"
 
     subagent = config["subagent"]
     assert isinstance(subagent, dict)

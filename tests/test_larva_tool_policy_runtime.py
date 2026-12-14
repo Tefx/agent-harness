@@ -283,7 +283,9 @@ const piDir = path.join(workDir, ".pi/agent");
 const larvaHome = path.join(workDir, ".larva");
 fs.mkdirSync(piDir, { recursive: true });
 fs.mkdirSync(path.join(larvaHome, "personas"), { recursive: true });
-fs.writeFileSync(path.join(larvaHome, "config.json"), JSON.stringify({ default_persona: "reader", switch_mode: "free" }));
+const repoConfig = JSON.parse(fs.readFileSync(process.env.REPO_LARVA_CONFIG, "utf8"));
+assert.equal(repoConfig.switch_mode, "confirm");
+fs.writeFileSync(path.join(larvaHome, "config.json"), JSON.stringify({ default_persona: "reader", switch_mode: repoConfig.switch_mode }));
 fs.writeFileSync(path.join(larvaHome, "personas/reader.md"), "---\ndescription: reader\nmodel: fixture/model\nthinking: low\n---\nReader.\n");
 fs.writeFileSync(path.join(larvaHome, "personas/writer.md"), "---\ndescription: writer\nmodel: fixture/model\nthinking: medium\n---\nWriter.\n");
 fs.writeFileSync(path.join(piDir, "settings.json"), JSON.stringify({ defaultProvider: "fixture", defaultModel: "model" }));
@@ -330,7 +332,14 @@ try {
     };
   };
 
-  // Record an early branch leaf while session is on default config switch_mode='free'
+  // Default repo config switch_mode='confirm' must gate unconfirmed switches from turn 1
+  nextCall = { id: "sw-default-confirm", name: "larva_persona_switch", arguments: { persona_id: "writer", reason: "test default confirm gate" } };
+  await session.agent.prompt("try unconfirmed switch under default repo config");
+  const swDefault = session.messages.find(m => m.role === "toolResult" && m.toolCallId === "sw-default-confirm");
+  assert.equal(swDefault?.isError, true, `Expected default confirm gate, got: ${JSON.stringify(swDefault)}`);
+
+  // Record an early branch leaf after relaxing to 'free', then verify explicit 'confirm'/'manual' survive /tree rewind
+  await session.prompt("/larva-mode free");
   await session.prompt("turn 1 on free");
   const earlyLeaf = session.sessionManager.getLeafId();
   assert.ok(earlyLeaf);
@@ -372,6 +381,7 @@ try {
             "NATIVE_PI_DIR": str(native_pi),
             "FIXTURE_DIR": str(tmp_path),
             "LARVA_EXTENSION_PATH": str(larva_extension),
+            "REPO_LARVA_CONFIG": str(ROOT / "pi" / "larva" / "config.json"),
         },
         text=True,
         capture_output=True,
