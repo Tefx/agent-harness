@@ -72,7 +72,7 @@
     ]
   },
   "packages": [
-    "npm:pi-larva@^0.9.1",
+    "npm:pi-larva@^0.10.0",
     "npm:pi-nunc@^0.7.0"
   ],
   "retry": {

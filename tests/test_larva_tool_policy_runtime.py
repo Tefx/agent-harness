@@ -1,7 +1,7 @@
 """Integration tests against Larva 0.9's real CLI and Pi extension.
 
 Run with LARVA_PI_EXTENSION=/absolute/path/to/dist/pi-extension.js (and optional
-LARVA_CLI=/absolute/path/to/dist/cli.mjs) or with npm:pi-larva@^0.9.1 installed
+LARVA_CLI=/absolute/path/to/dist/cli.mjs) or with npm:pi-larva@^0.10.0 installed
 under PI_CODING_AGENT_DIR. Uses isolated temporary LARVA_HOME and
 PI_CODING_AGENT_DIR fixtures; never touches ~/.larva, ~/.pi/agent, or models.
 """
@@ -264,3 +264,117 @@ console.log("PASS: real Larva 0.9 CLI + Pi extension tool policy across six role
     )
     assert result.returncode == 0, result.stdout + result.stderr
     print(result.stdout.strip())
+
+
+def test_switch_mode_authorization_survives_tree_branch_rewind_in_real_larva(
+    tmp_path: Path,
+    node: str,
+    native_pi: Path,
+    larva_extension: Path,
+) -> None:
+    script = r"""
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const workDir = process.env.FIXTURE_DIR;
+const piDir = path.join(workDir, ".pi/agent");
+const larvaHome = path.join(workDir, ".larva");
+fs.mkdirSync(piDir, { recursive: true });
+fs.mkdirSync(path.join(larvaHome, "personas"), { recursive: true });
+fs.writeFileSync(path.join(larvaHome, "config.json"), JSON.stringify({ default_persona: "reader", switch_mode: "free" }));
+fs.writeFileSync(path.join(larvaHome, "personas/reader.md"), "---\ndescription: reader\nmodel: fixture/model\nthinking: low\n---\nReader.\n");
+fs.writeFileSync(path.join(larvaHome, "personas/writer.md"), "---\ndescription: writer\nmodel: fixture/model\nthinking: medium\n---\nWriter.\n");
+fs.writeFileSync(path.join(piDir, "settings.json"), JSON.stringify({ defaultProvider: "fixture", defaultModel: "model" }));
+fs.writeFileSync(path.join(piDir, "models.json"), JSON.stringify({
+  providers: { fixture: { baseUrl: "http://127.0.0.1", api: "openai-completions", apiKey: "k", models: [{
+    id: "model", name: "M", reasoning: true, input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 4096
+  }] } }
+}));
+
+const sdk = await import(pathToFileURL(path.join(process.env.NATIVE_PI_DIR, "dist/index.js")).href);
+const builtins = await import(pathToFileURL(path.join(process.env.NATIVE_PI_DIR, "dist/extensions/index.js")).href);
+const { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } = sdk;
+const settingsManager = SettingsManager.create(workDir, piDir);
+const resourceLoader = new DefaultResourceLoader({
+  cwd: workDir, agentDir: piDir, settingsManager,
+  noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+  extensionFactories: builtins.builtInExtensions,
+  additionalExtensionPaths: [process.env.LARVA_EXTENSION_PATH],
+});
+await resourceLoader.reload();
+const sessionDir = path.join(workDir, "sessions");
+fs.mkdirSync(sessionDir, { recursive: true });
+const sessionManager = SessionManager.create(workDir, sessionDir);
+const { session } = await createAgentSession({ cwd: workDir, agentDir: piDir, resourceLoader, settingsManager, sessionManager });
+
+try {
+  await session.bindExtensions({});
+  let nextCall = null;
+  session.agent.streamFunction = () => {
+    const call = nextCall;
+    nextCall = null;
+    const model = session.agent.state.model;
+    const message = {
+      role: "assistant",
+      content: call ? [{ type: "toolCall", ...call }] : [{ type: "text", text: "ok" }],
+      api: model.api, provider: model.provider, model: model.id,
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: call ? "toolUse" : "stop", timestamp: Date.now(),
+    };
+    return {
+      async *[Symbol.asyncIterator]() { yield { type: "start", partial: message }; yield { type: "done", reason: message.stopReason, message }; },
+      result: async () => message,
+    };
+  };
+
+  // Record an early branch leaf while session is on default config switch_mode='free'
+  await session.prompt("turn 1 on free");
+  const earlyLeaf = session.sessionManager.getLeafId();
+  assert.ok(earlyLeaf);
+
+  // Set explicit 'confirm' on a child branch, then rewind /tree to earlyLeaf (where override is off-branch)
+  await session.prompt("/larva-mode confirm");
+  await session.prompt("turn 2 after confirm");
+  const nav1 = await session.navigateTree(earlyLeaf);
+  assert.equal(nav1.cancelled, false);
+
+  // Attempting larva_persona_switch without TUI approval must NOT silently auto-commit under 'free'
+  nextCall = { id: "sw-confirm", name: "larva_persona_switch", arguments: { persona_id: "writer", reason: "test confirm rewind" } };
+  await session.agent.prompt("try switch after confirm rewind");
+  const swConfirm = session.messages.find(m => m.role === "toolResult" && m.toolCallId === "sw-confirm");
+  assert.equal(swConfirm?.isError, true, `Expected confirm gate after /tree rewind, got: ${JSON.stringify(swConfirm)}`);
+
+  // Set explicit 'manual', rewind /tree to earlyLeaf again, and verify larva_persona_switch stays hidden
+  await session.prompt("/larva-mode manual");
+  const nav2 = await session.navigateTree(earlyLeaf);
+  assert.equal(nav2.cancelled, false);
+  assert.equal(session.getActiveToolNames().includes("larva_persona_switch"), false);
+} finally {
+  await session.extensionRunner.emit({ type: "session_shutdown", reason: "exit" });
+  session.dispose();
+}
+"""
+    runner = tmp_path / "run_tree_mode.mjs"
+    runner.write_text(script)
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith("LARVA_")}
+    result = subprocess.run(
+        [node, str(runner)],
+        cwd=tmp_path,
+        env={
+            **clean_env,
+            "HOME": str(tmp_path),
+            "PI_CODING_AGENT_DIR": str(tmp_path / ".pi/agent"),
+            "LARVA_HOME": str(tmp_path / ".larva"),
+            "PI_OFFLINE": "1",
+            "NATIVE_PI_DIR": str(native_pi),
+            "FIXTURE_DIR": str(tmp_path),
+            "LARVA_EXTENSION_PATH": str(larva_extension),
+        },
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
