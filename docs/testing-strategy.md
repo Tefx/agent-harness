@@ -10,7 +10,7 @@ This repository tests durable behavior at its public and safety boundaries. Test
    - `--overlay DIR` merges overlay overrides deterministically without mutating public sources.
 2. **Larva synchronization & policy generation**
    - `scripts/sync_larva.py` parses selected persona frontmatter, rejects invalid tools/models/variants, and preserves bodies;
-   - Larva 0.9 integration tests use the built CLI and Pi extension, with an isolated `LARVA_HOME` and `PI_CODING_AGENT_DIR`;
+   - Larva 0.10 integration tests use the built CLI and Pi extension with an isolated `LARVA_HOME` and `PI_CODING_AGENT_DIR`, verifying subagent runtime behavior, per-role tool/spawn policies, default `"switch_mode": "confirm"` confirmation gating, and `/tree` branch-switch continuity;
    - active definitions synchronize through `larva persona put` while preserving externally managed personas.
 3. **Installation and managed files**
    - `install.sh [--overlay DIR|--no-overlay]` runs source checks before destination mutation;

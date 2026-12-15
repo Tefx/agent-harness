@@ -38,14 +38,14 @@ agents.yaml
 models.yaml
 ```
 
-`scripts/sync_larva.py` selects the configured Markdown variant of each managed persona. It combines its prompt, model route, thinking level and tools into one Larva 0.9 definition. To synchronize or check the selected home (default `~/.larva`):
+`scripts/sync_larva.py` selects the configured Markdown variant of each managed persona. It combines its prompt, model route, thinking level and tools into one Larva 0.10 definition. To synchronize or check the selected home (default `~/.larva`):
 
 ```bash
 python3 scripts/sync_larva.py --prune
 python3 scripts/sync_larva.py --check
 ```
 
-Inspect installed definitions with `larva persona list` or `larva persona get <id>`. Larva 0.9 does not load the legacy registry. Transfer any externally owned definitions separately with `larva persona validate` and `larva persona put`; do not use a directory-wide `--prune` on a shared store.
+Inspect installed definitions with `larva persona list` or `larva persona get <id>`. Larva 0.9+ does not load the legacy registry. Transfer any externally owned definitions separately with `larva persona validate` and `larva persona put`; do not use a directory-wide `--prune` on a shared store.
 
 ## Authoring Commands, Skills, and Personas
 
@@ -65,9 +65,9 @@ Global reusable artifacts live in this repository; project-specific slash comman
 
 ## Pi Profile & Extensions
 
-- `pi/profile/settings.base.json` stores portable Pi defaults (`nunc` memory-tool and maintenance model defaults, the `pi-larva` and `pi-nunc` packages, compaction overrides, retry settings) and excludes machine-local fields (per-device identifiers, `lastChangelogVersion`, `defaultProvider`, `defaultModel`).
+- `pi/profile/settings.base.json` stores portable Pi defaults (`nunc` memory-tool and maintenance model defaults, the `pi-larva@^0.10.0` and `pi-nunc@^0.7.0` packages, two-tier `1M` vs sub-`1M` `compaction.modelOverrides`, retry settings) and excludes machine-local fields (per-device identifiers, `lastChangelogVersion`, `defaultProvider`, `defaultModel`).
 - Public Core leaves project trust at Pi's default (`ask`) and does not set appearance, terminal, or model-picker preferences. An overlay may set those preferences.
-- `pi/larva/config.json` sets `default_persona` and enables `builtin:mcp`, `builtin:codemode`, `builtin:tool-search`, `pi-agent:extensions/required-skill-router`, `pi-agent:extensions/provider-resilience`, and `pi-agent:npm/node_modules/pi-nunc` for bounded subagent execution.
+- `pi/larva/config.json` sets `default_persona` (`"general"`), `"switch_mode": "confirm"`, and `"root_session_spawn": "persona"`, and enables `builtin:mcp`, `builtin:codemode`, `builtin:tool-search`, `pi-agent:extensions/required-skill-router`, `pi-agent:extensions/provider-resilience`, and `pi-agent:npm/node_modules/pi-nunc` for bounded subagent execution.
 - `pi/scripts/vectl_plan_mutation_admission.py` and `pi/scripts/review_report_validator.py` are installed as executable scripts for Vectl Plan admission and `gate.report.v2` / `verifier.report.v2` validation.
 
 ## Deliberately Unmanaged Local State
