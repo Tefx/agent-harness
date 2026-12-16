@@ -300,10 +300,11 @@ export default function (pi: ExtensionAPI) {
     parameters: Type.Object({}),
     async execute() {
       const pending = list();
-      const result = truncateHead(pending.length ? JSON.stringify(pending) : "No pending reminders.");
+      const formatted = pending.length ? JSON.stringify(pending, null, 2) : "No pending reminders.";
+      const result = truncateHead(formatted);
       return {
         content: [{ type: "text", text: result.content + (result.truncated
-          ? "\n[Reminder list truncated; use /reminders to browse all pending reminders.]" : "") }],
+          ? "\n[Reminder list truncated; cancel or inspect earlier IDs above, or use /reminders in TUI mode.]" : "") }],
         details: { reminders: pending },
       };
     },

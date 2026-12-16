@@ -1,83 +1,97 @@
 # Agent Profile Configuration Management
 
-This repository is the public source of truth for reusable agent configuration for Pi Coding Agent, Larva, and Vectl.
+This repository is the public source of truth for reusable configuration across Pi Coding Agent (`1.10+`), Larva (`pi-larva@^0.10.0`), Nunc (`pi-nunc@^0.7.0`), and Vectl (`vectl>=0.9.4`).
 
 ## Repository Architecture
 
-`agent-harness` separates public static configuration from machine-specific or private overlays:
+`agent-harness` separates portable Public Core configuration from machine-specific or private overlays:
 
-- **Public base**:
-  - global instructions (`pi/AGENTS.md`, referenced by root `AGENTS.md`)
-  - shared skills (`skills/contract-and-simplicity`, `skills/dse-closure`, `skills/harness-rsi`, `skills/system-rewrite`)
-  - 21 active persona contracts (`agents/*.md`), semantic slot routing (`models.yaml`), and persona assignments (`agents.yaml`)
-  - three Pi extensions (`required-skill-router`, `provider-resilience`, and `reminder.ts` in `pi/extensions/`), prompts (`pi/prompts/`), executable gate/admission scripts (`pi/scripts/`), and base profile (`pi/profile/settings.base.json`, `pi/profile/models.base.json`)
-  - canonical public MCP declaration (`mcp/servers.json` for `vectl`)
-  - Larva runtime configuration (`pi/larva/config.json`, `pi/larva/model-map.json`, `pi/larva/model-map.openrouter.json`)
-- **Optional overlay (`--overlay DIR` / `--no-overlay`)**:
-  - A separate checkout at `private/` (ignored by the public repository) can provide `AGENTS.local.md`, `models.overlay.yaml`, `agents.overlay.yaml`, `mcp/servers.overlay.json`, and Pi configuration, extensions, skills, or a `scripts/post_install.py` hook. An explicit selector takes precedence over `HARNESS_OVERLAY_DIR`; `--no-overlay` bypasses discovery. Only use trusted overlays: install sources their `.env` and can execute their post-install script.
+- **Public Core**:
+  - global instructions (`pi/AGENTS.md`, indexed by root `AGENTS.md`)
+  - shared on-demand skills (`skills/contract-and-simplicity`, `skills/dse-closure`, `skills/harness-rsi`, `skills/system-rewrite`)
+  - 21 active persona contracts (`agents/*.md`), semantic capability slots (`models.yaml`), and persona routes (`agents.yaml`)
+  - three Pi extensions (`required-skill-router`, `provider-resilience`, and `reminder.ts` in `pi/extensions/`), six workflow prompt commands (`pi/prompts/*.md`), executable admission/validation scripts (`pi/scripts/`), and base Pi profile (`pi/profile/settings.base.json`, `pi/profile/models.base.json`)
+  - canonical public MCP declaration (`mcp/servers.json` for `vectl` with `"exposure": "deferred"`)
+  - Larva runtime configuration and transport maps (`pi/larva/config.json`, `pi/larva/model-map.json`, `pi/larva/model-map.openrouter.json`, plus generated `model-map.codex.json`)
+- **Optional Overlay (`--overlay DIR` / `--no-overlay`)**:
+  - Resolved in order: explicit CLI flag (`--overlay DIR` or `--no-overlay`) $\to$ `$HARNESS_OVERLAY_DIR` $\to$ populated `private/` directory (ignored if absent or containing only `.git`).
+  - May supply `AGENTS.local.md`, `hosts.yaml`, `models.overlay.yaml`, `agents.overlay.yaml`, `agents/<name>.md` overrides, `mcp/servers.overlay.json`, `pi/settings.overlay.json`, `pi/models.overlay.json`, `pi/larva/*.overlay.json`, `pi/trust.seed.json`, `pi/legacy-managed.json`, `skills/<name>/SKILL.md`, `pi/extensions/*`, `pi/prompts/*.md`, `.env`, and `scripts/post_install.py`.
+  - **Trust warning**: Only use trusted overlays—`./install.sh` sources `overlay/.env` (falling back to `<repo>/.env` when absent) and executes `overlay/scripts/post_install.py`.
 
-## Build and Installation
-
-```bash
-python3 scripts/build.py [--overlay DIR|--no-overlay]
-./install.sh [--overlay DIR|--no-overlay]
-```
-
-- `scripts/build.py` resolves the public base and optional overlay into `.build/`, generating `.build/pi/mcp.json`, merged profile files, and Larva runtime settings and model maps.
-- `./install.sh` pins the same resolved overlay for build and registry sync. It installs into `~/.pi/agent` (or `$PI_CODING_AGENT_DIR`) and records ownership in `.harness-managed.json`. Switching to `--no-overlay` removes formerly managed overlay assets and servers from the Pi profile without running the overlay hook. Assets deployed separately by the overlay hook are not managed by Public Core.
-- Profile mappings merge recursively, with `_replace: true` and `_delete: true` on mapping entries. Settings lists `packages`, `enabledModels`, and `defaultTools` use ordered union; `~/` in package paths expands before deduplication. `providers.<provider>.models` merges entries by `id`. `${HOME}`, `${OVERLAY_DIR}`, and `${PI_DIR}` in MCP templates expand at build time. Other environment placeholders are not written as values into build output.
-- Installation never overwrites old symlink *targets*. It replaces links at their installed paths with regular config files, retains undeclared host settings, and removes formerly managed settings no longer declared. Trust seeds add defaults without replacing existing user values.
-
-## Larva Registry & Policy Ownership
-
-The checked-in authoring layer is:
-
-```text
-agents/*.md
-agents.yaml
-models.yaml
-```
-
-`scripts/sync_larva.py` selects the configured Markdown variant of each managed persona. It combines its prompt, model route, thinking level and tools into one Larva 0.10 definition. To synchronize or check the selected home (default `~/.larva`):
+## Build, Sync, and Validation CLI Reference
 
 ```bash
-python3 scripts/sync_larva.py --prune
-python3 scripts/sync_larva.py --check
+# Full build + install + Larva registry prune/sync (requires standalone Git checkout, not linked worktree or /tmp)
+./install.sh [--overlay DIR | --no-overlay] [-v | --verbose]
+
+# Render .build/pi artifacts only, or also deploy into $PI_CODING_AGENT_DIR (~/.pi/agent) and $LARVA_HOME (~/.larva)
+uv run python3 scripts/build.py [--overlay DIR | --no-overlay] [--install] [-v | --verbose]
+
+# Synchronize, prune, verify, or export Larva 0.10 persona definitions and compiled policies
+uv run python3 scripts/sync_larva.py [--overlay DIR | --no-overlay] [--host-id ID] [--prune | --check | --write-policies DIR | --check-policies DIR]
+
+# Validate Gate/Verifier v2 reports and caller bindings (--binding required for lifecycle evidence_disposition)
+uv run python3 pi/scripts/review_report_validator.py [--kind {auto,gate,verifier}] (--binding PATH | --schema-only | --binding-only) [INPUT|-]
+
+# Offline Vectl Plan-definition admission adapter (writes digest-bound JSON verdict to --verdict; reject also exits 0)
+uv run python3 pi/scripts/vectl_plan_mutation_admission.py --base BASE_YAML --candidate CANDIDATE_YAML --verdict VERDICT_JSON
 ```
 
-Inspect installed definitions with `larva persona list` or `larva persona get <id>`. Larva 0.9+ does not load the legacy registry. Transfer any externally owned definitions separately with `larva persona validate` and `larva persona put`; do not use a directory-wide `--prune` on a shared store.
+### Merge, Expansion & Transaction Semantics
 
-## Authoring Commands, Skills, and Personas
+- **Recursive mapping & list merges**: Mappings merge recursively with `_replace: true` and `_delete: true` control markers. `settings` lists (`packages`, `enabledModels`, `defaultTools`) and Larva lists (`extension_sources`, `prefix_rules`) use ordered deduplicated union (`~/` in `packages` expands before deduplication). `providers.<provider>.models` merges entries by `id` (supporting per-entry `_delete: true`).
+- **Build-time vs. install-time substitution**: `${HOME}`, `${OVERLAY_DIR}`, and `${PI_DIR}` expand at build time in MCP configurations. Other `${VAR}` placeholders remain literal in `.build/pi/mcp.json` and materialize from `os.environ` only at install time when writing `~/.pi/agent/mcp.json` `env`/`headers`. Portable MCP fields (`directTools`, `excludeTools`, `toolExposure`) normalize to Pi native `exposure` (`"deferred"` default) and `toolExposure` (`"direct"` / `"hidden"`).
+- **Per-destination atomicity & recovery**: `./install.sh` replaces regular files atomically in their target directory (never writing through symlinks to mutate external targets) and swaps managed asset symlinks via temporary directories, recording ownership in `~/.pi/agent/.harness-managed.json` and `~/.larva/.managed-personas.json`. Replacement is atomic **per destination file**, not an all-or-nothing transaction across `build.py --install`, `pi update --extensions` (skipped when `PI_OFFLINE=1` or minimum package versions are already satisfied), `post_install.py`, and `sync_larva.py --prune`; if an interrupted network/hook step fails mid-run, re-run `./install.sh` and verify parity with `uv run python3 scripts/sync_larva.py --check`. Switching to `--no-overlay` removes formerly managed overlay links and MCP servers without executing `overlay/scripts/post_install.py` (assets written outside `.harness-managed.json` by a custom hook remain hook-owned).
 
-Global reusable artifacts live in this repository; project-specific slash commands live under `<project>/.pi/prompts/` and project-specific skills live under `<project>/.agents/skills/` in the target repository:
+## Declarative Per-Host Gating (`hosts.yaml`)
 
-1. **Slash commands (`pi/prompts/<name>.md`)**
-   - Require YAML frontmatter with a non-empty `description` string (and optional `argument-hint`).
-   - Support `${@:-default}` argument expansion and may reference installed public skills under `~/.pi/agent/skills/<skill-name>/SKILL.md` (verified by `tests/test_repository_config.py`).
-   - Audit, sweep, and RSI commands should default to read-only inspection unless `fix` or `APPLY` is explicitly passed.
+Multi-host overlays can gate MCP servers, per-server environment keys, tool-exposure overrides, skills, and overlay personas by host identity without maintaining per-machine branches:
+
+- **Host ID resolution**: `sync_larva.py --host-id ID` (sync override) $\to$ `$HARNESS_HOST_ID` $\to$ `<pi_dir>/.host-id` (regular non-symlink single-line file). When no host ID is set, un-gated entries remain active while any entry declaring a `hosts` list fails closed (excluded).
+- **`overlay/hosts.yaml` schema**:
+  - `hosts`: map of valid host identifiers (`host-lab`, `host-personal`, `host-work`, etc.); undeclared host references in `asset_hosts` fail the build.
+  - `asset_hosts.mcp_servers.<server>`: host allowlist for including the MCP server.
+  - `asset_hosts.mcp_server_env.<server>.<ENV_KEY>`: host allowlist for retaining specific `env` entries on an included server.
+  - `asset_hosts.mcp_tool_exposure.<server>.<tool_or_glob>`: host allowlist for `toolExposure` / `directTools` promotion entries (note: omitting a promotion falls back to the server's base `exposure`, such as `"deferred"`, rather than revoking execution permission).
+  - `asset_hosts.skills.<skill_name>`: host allowlist for linking the skill into `<pi_dir>/skills/`.
+- **Host-gated personas**: `agents.overlay.yaml` entries may set `hosts: [host-a, ...]` to register a persona only on matching hosts while pruning it from `~/.larva` on excluded hosts.
+
+## Authoring Commands, Skills, Extensions, and Personas
+
+Global artifacts live in this repository; project-local slash commands live in `<project>/.pi/prompts/` and project-local skills live in `<project>/.agents/skills/` (both loaded by Pi only after project trust is granted via `/trust`):
+
+1. **Prompt-Template Slash Commands (`pi/prompts/<name>.md`)**
+   - Filename `<name>.md` registers `/<name>`. Non-empty `description` YAML frontmatter is enforced by `tests/test_repository_config.py` (Pi itself falls back to line 1 for unmanaged user templates); optional `argument-hint` uses `<required>` and `[optional]` notation.
+   - **Argument substitution & quoting**: Pi tokenizes arguments with shell-like quotes (`/cmd "two words"`, `\"` escape inside quotes; apostrophes like `doesn't` stay literal) before substituting `$1`, `$2`, `$@` / `$ARGUMENTS`, `${1:-default}`, `${@:-default}`, `${@:N}`, and `${@:N:L}` (1-based slices). Templates expand to prompt text rather than parsing CLI flags; audit, sweep, and RSI templates must default to read-only inspection unless `fix` or `APPLY` is explicitly requested.
 2. **Skills (`skills/<name>/SKILL.md`)**
-   - Require YAML frontmatter with non-empty `name` and `description` strings.
-   - Loaded on demand via `read` when a task matches the skill description or carries `[REQUIRES_SKILL: <name>]` (enforced before file writes by `pi/extensions/required-skill-router`).
-3. **Personas (`agents/<id>.md` or `agents/<id>.<variant>.md` + `agents.yaml`)**
-   - Admitted only when requiring a distinct mechanical tool/information boundary, model/thinking route, mutually exclusive cognitive stance, or machine-validated output schema; prefer widening an existing persona or adding a skill when only domain or framework knowledge differs.
-   - Frontmatter declares `description`, `scope`, `can_spawn` (`true` for coordinators/builders, `false` for `vectl-planner`, `executor`, and all 7 verification/gate personas), optional model-agnostic `variant`, and `tools.deny` (read-only reviewers must deny filesystem write tools; non-orchestrator personas deny Vectl plan-state/mutation tools as appropriate).
-   - Fenced `json`/`yaml` blocks in active persona files are reserved strictly for machine-validated contracts (`vectl-planner`, `verifier.report.v2`, `gate.report.v2`) and checked against `review_report_validator.py` by `tests/test_repository_config.py`.
+   - Require YAML frontmatter with non-empty `name` (matching the parent directory `<name>`) and `description`.
+   - Loaded on demand via `read`, explicit `/skill:<name> [args]`, or `[REQUIRES_SKILL: <name>]` / `required_skills` task tags (enforced before mutating tool calls by `required-skill-router`). Optional `disable-model-invocation: true` restricts a skill to manual `/skill:<name>` invocation; Pi's `enableSkillCommands` setting controls `/` completion discovery without blocking manual `/skill:<name>` entry.
+3. **Runtime Extensions (`pi/extensions/<name>`)**
+   - Use TypeScript/ESM against `ExtensionAPI` when a command needs interactive TUI panels (`pi.registerCommand`, e.g., `/reminders`, `/skill-router-status`), keyboard shortcuts, lifecycle event hooks (`before_agent_start`, `context`, `message_end`, `agent_settled`, `session_start`/`session_shutdown`), or deterministic `tool_call` admission.
+4. **Personas (`agents/<id>[.<variant>].md` + `agents.yaml` + `models.yaml`)**
+   - Admitted only when requiring a distinct four-tuple $(\Gamma, \theta, P_{\text{posture}}, S_{\text{contract}})$.
+   - Frontmatter requires `description`, boolean `can_spawn`, and `tools` declaring **exactly one** non-empty `allow` or `deny` list:
+     - `tools.allow`: accepts portable core tools (`read`, `glob`, `find`, `grep`, `ls`, `apply_patch`, `edit`, `multiedit`, `write`, `bash`, `webfetch`, `websearch`, `google_search`) and canonical named MCP tools or prefix globs (`mcp__<server>__<tool>[*]`; bare `mcp__<server>__*` is rejected). `sync_larva.py` automatically injects `tool_search` and `nunc_memory_read`/`nunc_memory_patch`, adding `codemode` only when filesystem or shell capabilities are present.
+     - `tools.deny`: normalizes `vectl_*` / `invar_*` shorthands to `mcp__<server>__*`, preserves `nunc_memory_*` access, and automatically denies `mcp__invar__invar_doc_{replace,insert,delete}` whenever direct write tools are denied.
+   - `agents.yaml` also supports `externally_managed_personas` (`spec_owner`, optional `thinking` and `tool_policy`) so externally owned Larva personas are preserved across `sync_larva.py --prune`.
+   - Fenced `json`/`yaml` blocks in active `agents/*.md` files are reserved strictly for machine-validated contracts (`vectl-planner`, `verifier.report.v2`, `gate.report.v2`).
 
-## Pi Profile & Extensions
+## Pi Profile, Compaction & Runtime Settings
 
-- `pi/profile/settings.base.json` stores portable Pi defaults (`nunc` memory-tool and maintenance model defaults, the `pi-larva@^0.10.0` and `pi-nunc@^0.7.0` packages, two-tier `1M` vs sub-`1M` `compaction.modelOverrides`, retry settings) and excludes machine-local fields (per-device identifiers, `lastChangelogVersion`, `defaultProvider`, `defaultModel`).
-- Public Core leaves project trust at Pi's default (`ask`) and does not set appearance, terminal, or model-picker preferences. An overlay may set those preferences.
-- `pi/larva/config.json` sets `default_persona` (`"general"`), `"switch_mode": "confirm"`, and `"root_session_spawn": "persona"`, and enables `builtin:mcp`, `builtin:codemode`, `builtin:tool-search`, `pi-agent:extensions/required-skill-router`, `pi-agent:extensions/provider-resilience`, and `pi-agent:npm/node_modules/pi-nunc` for bounded subagent execution.
-- `pi/scripts/vectl_plan_mutation_admission.py` and `pi/scripts/review_report_validator.py` are installed as executable scripts for Vectl Plan admission and `gate.report.v2` / `verifier.report.v2` validation.
+- `pi/profile/settings.base.json` declares portable defaults while leaving device/operator fields (`defaultProvider`, `defaultModel`, `defaultProjectTrust`, `theme`, `terminal`, `lastChangelogVersion`) to the host or overlay:
+  - `defaultTools`: `["+grep", "+find", "+ls", "+codemode", "+tool_search"]`.
+  - `compaction.modelOverrides`: four exact-model `reserveTokens` bands (`680000` on `1M+` Gemini 4 and OpenRouter GPT-6.x models, `310000` on `openrouter/x-ai/grok-4.7`, `144000` on `400k` `openai/gpt-6.2-*` and `gpt-6.3-astra`, and `32000` on `272k` `openai/gpt-6.1-sol`), distinct from `provider-resilience`'s idle TUI threshold (`> 260k` / `> 200k` + `>= 40k` retireable non-`nunc-memory` tokens).
+  - `nunc`: enables `memoryTools: true` and configures maintenance fallback routes (`openrouter/openai/gpt-6.1-terra:medium` $\to$ `openai/gpt-6.1-terra:medium` $\to$ `google-vertex/gemini-4-hydrogen:low` $\to$ `openai/gpt-6.2-sol:low` $\to$ `session:low`). Note that selecting an external maintenance model sends selected session context to that provider during memory maintenance without changing the main chat model.
+- `pi/larva/config.json` sets `"default_persona": "general"`, `"switch_mode": "confirm"`, `"root_session_spawn": "persona"`, `max_depth: 2`, `max_active_runs: 32`, and subagent `extension_sources` (`builtin:mcp`, `builtin:codemode`, `builtin:tool-search`, `required-skill-router`, `provider-resilience`, `pi-nunc`).
 
 ## Deliberately Unmanaged Local State
 
-The repository never tracks or overwrites:
+Public Core installation never tracks or overwrites:
 
-- `~/.pi/agent/auth.json`
-- `~/.pi/agent/mcp-oauth/**/tokens.json`
-- `~/.pi/agent/sessions/`
+- `~/.pi/agent/auth.json` *(note: a trusted private overlay's `post_install.py` hook may provision configured custom-provider keys here if explicitly programmed to do so)*
+- `~/.pi/agent/mcp-auth.json` *(Pi 1.10+ native MCP OAuth store)* and legacy `~/.pi/agent/mcp-oauth/**/tokens.json`
+- `~/.pi/agent/sessions/` and `~/.larva/state/sessions/`
 - `~/.pi/agent/mcp-cache.json`
-- third-party Larva persona IDs and unmanaged Pi assets
+- unmanaged user skills, prompts, extensions, settings keys, and externally owned Larva personas
 
-`.env`, `.build/`, and `private/` are not tracked. Install can provision missing npm extensions (unless `PI_OFFLINE=1`), and persona pruning is scoped to retired, previously managed, or host-excluded harness IDs.
+`.env`, `.build/`, and `private/` remain gitignored in Public Core.

@@ -126,10 +126,15 @@ def test_baseline_slots_and_active_personas() -> None:
         "integration-verifier",
         "uiux-auditor",
         "vectl-planner",
+        "vectl-orchestrator",
     ):
         policy = config.tools["personas"][ident]
         for tool in (*module.FILESYSTEM_WRITE_TOOLS, *module.INVAR_WRITE_TOOLS):
             assert not _permits(policy, tool), (ident, tool)
+    assert all(
+        _permits(config.tools["personas"]["software-architect"], tool)
+        for tool in module.FILESYSTEM_WRITE_TOOLS
+    )
 
     for ident, policy in config.tools["personas"].items():
         for tool in module.NUNC_MEMORY_TOOLS:

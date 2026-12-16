@@ -296,8 +296,26 @@ def test_all_skill_frontmatters_are_valid_yaml() -> None:
         assert len(parts) >= 3, path
         data = yaml.safe_load(parts[1])
         assert isinstance(data, dict), path
-        assert isinstance(data.get("name"), str) and data["name"], path
+        assert isinstance(data.get("name"), str) and data["name"] == path.parent.name, path
         assert isinstance(data.get("description"), str) and data["description"], path
+
+
+def test_models_slots_have_compaction_and_larva_map_coverage() -> None:
+    models = yaml.safe_load((ROOT / "models.yaml").read_text())
+    settings = json.loads((ROOT / "pi/profile/settings.base.json").read_text())
+    compaction_overrides = settings["compaction"]["modelOverrides"]
+    for slot, model_id in models.items():
+        assert model_id in compaction_overrides, (slot, model_id)
+    for profile_name in ("model-map.json", "model-map.openrouter.json"):
+        profile = json.loads((ROOT / "pi/larva" / profile_name).read_text())
+        for slot, model_id in models.items():
+            if not (model_id.startswith("openai/") or model_id.startswith("openrouter/")):
+                if profile_name == "model-map.json":
+                    continue
+            matched = model_id in profile["models"] or any(
+                model_id.startswith(rule["from_prefix"]) for rule in profile["prefix_rules"]
+            )
+            assert matched, (profile_name, slot, model_id)
 
 
 # Split the markers so the gate can scan its own source and commit diff.

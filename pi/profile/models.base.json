@@ -199,9 +199,6 @@
         },
         "gpt-6.2-sol": {
           "contextWindow": 400000
-        },
-        "gpt-6.3-astra": {
-          "contextWindow": 400000
         }
       }
     }

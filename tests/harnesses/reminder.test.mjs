@@ -471,3 +471,18 @@ test("defers delivery during compaction, blocks post-shutdown scheduling, and re
   ]);
   r.events.get("session_shutdown")({ reason: "quit" }, branchCtx);
 });
+
+test("list_reminders formats multi-line JSON and retains leading IDs when truncated above 50KB", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const s = setup();
+  for (let i = 1; i <= 15; i += 1) {
+    await schedule(s, i * 10, `note-${i}-` + "x".repeat(3900));
+  }
+  const res = await s.tools.get("list_reminders").execute();
+  const text = res.content[0].text;
+  assert.match(text, /"id": "reminder-1"/);
+  assert.match(text, /"id": "reminder-10"/);
+  assert.match(text, /\[Reminder list truncated;/);
+  assert.equal(res.details.reminders.length, 15);
+  s.events.get("session_shutdown")({ reason: "quit" });
+});

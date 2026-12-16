@@ -799,7 +799,7 @@ export default function providerResilienceExtension(
         geminiRoleLeakRetries += 1;
         if (geminiRoleLeakRetries <= MAX_VERTEX_MALFORMED_RETRIES) {
           const candidate = {
-            ...msg,
+            ...effectiveMsg,
             stopReason: "error",
             errorMessage: `Google Vertex server_error: Gemini leaked turn boundary or fabricated runtime event (attempt ${geminiRoleLeakRetries}/${MAX_VERTEX_MALFORMED_RETRIES})`,
           } as Parameters<typeof isRetryableAssistantError>[0];

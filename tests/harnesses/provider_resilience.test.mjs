@@ -531,6 +531,8 @@ test("google-vertex blocks leaked turn-boundary / Human: imitation in message_en
     assert.equal(retryRes?.message.stopReason, "error");
     assert.match(retryRes?.message.errorMessage, /Google Vertex server_error:/);
     assert.equal(isRetryableAssistantError(retryRes.message), true);
+    assert.equal(retryRes.message.content[0].text, "等待回调。");
+    assert.equal(retryRes.message.content[0].textSignature, "sig-keep");
   }
   const endRes = await emit("message_end", { message: poisonedMsg });
   assert.ok(endRes?.message);
@@ -906,6 +908,10 @@ test("google-vertex strips Japanese/multilingual Wed/ユーザー:/Assistant:/th
   const end1 = await emit("message_end", { message: leakedToolLoopMsg });
   assert.equal(end1?.message.stopReason, "error");
   assert.equal(isRetryableAssistantError(end1.message), true);
+  assert.equal(
+    end1?.message.content[0].text,
+    "`gate-reviewer` (`DELTA` mode) continues running (`elapsed=1446s`); `reminder-25` remains armed.",
+  );
 
   const end2 = await emit("message_end", { message: leakedToolLoopMsg });
   assert.equal(end2?.message.stopReason, "error");

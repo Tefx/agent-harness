@@ -311,3 +311,40 @@ def test_install_reconciles_host_scoped_skills_and_mcp_servers_across_hosts(isol
     assert (pi / "skills/common-skill").is_symlink()
     assert not (pi / "skills/home-skill").exists() and not (pi / "skills/home-skill").is_symlink()
 
+
+def test_install_sh_help_and_linked_worktree_guard(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    help_res = subprocess.run(
+        ["bash", str(repo_root / "install.sh"), "--help"],
+        capture_output=True, text=True, check=True, timeout=10,
+    )
+    assert "Usage: install.sh [--overlay DIR | --no-overlay]" in help_res.stdout
+
+    bad_flag = subprocess.run(
+        ["bash", str(repo_root / "install.sh"), "--unknown-flag"],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert bad_flag.returncode == 2
+
+    # Linked git worktrees must be rejected before mutating HOME / PI_CODING_AGENT_DIR
+    origin = tmp_path / "origin-repo"
+    linked = tmp_path / "linked-worktree"
+    git_env = {**os.environ, "HOME": str(tmp_path)}
+    subprocess.run(["git", "init", "-q", str(origin)], env=git_env, check=True, timeout=10)
+    (origin / "install.sh").write_bytes((repo_root / "install.sh").read_bytes())
+    (origin / "install.sh").chmod(0o755)
+    subprocess.run(["git", "-C", str(origin), "add", "install.sh"], env=git_env, check=True, timeout=10)
+    subprocess.run(
+        ["git", "-C", str(origin), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+         "-c", "commit.gpgsign=false", "commit", "-qm", "init"],
+        env=git_env, check=True, timeout=10,
+    )
+    subprocess.run(["git", "-C", str(origin), "worktree", "add", "-q", "-b", "wt", str(linked)],
+                   env=git_env, check=True, timeout=10)
+    wt_res = subprocess.run(
+        ["bash", str(linked / "install.sh"), "--no-overlay"],
+        env=git_env, capture_output=True, text=True, timeout=10,
+    )
+    assert wt_res.returncode == 1
+    assert "durable standalone checkout" in wt_res.stderr
+

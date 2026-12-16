@@ -29,7 +29,7 @@ Use the user's language. In ordinary conversation, answer the question first; fo
 ## Scope
 
 - Global source lives under the checked-out repository root.
-- Project-specific source lives under `<project>/.agents`.
+- Project-specific commands live under `<project>/.pi/prompts/` and project-specific skills live under `<project>/.agents/skills/` (loaded after project trust is granted).
 - Use an agent when the task needs a distinct mechanical permission/information boundary, model/thinking route, behavioral posture, or machine-consumed output contract.
 - Use a skill for reusable domain, workflow, or tool knowledge shared by one or more agents.
 - Use a command for a single prompt template with little branching.

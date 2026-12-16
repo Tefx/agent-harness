@@ -1,4 +1,4 @@
-"""Integration tests against Larva 0.9's real CLI and Pi extension.
+"""Integration tests against Larva 0.10's real CLI and Pi extension.
 
 Run with LARVA_PI_EXTENSION=/absolute/path/to/dist/pi-extension.js (and optional
 LARVA_CLI=/absolute/path/to/dist/cli.mjs) or with npm:pi-larva@^0.10.0 installed
@@ -245,7 +245,7 @@ await runRole("mcp-only", async (session, invoke) => {
     assert.equal((await invoke(denied)).isError, true, `mcp-only should deny ${denied}`);
   }
 });
-console.log("PASS: real Larva 0.9 CLI + Pi extension tool policy across six role surfaces");
+console.log("PASS: real Larva 0.10 CLI + Pi extension tool policy across six role surfaces");
 '''
 
     runner = tmp_path / "run.mjs"
