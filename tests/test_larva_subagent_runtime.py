@@ -236,9 +236,11 @@ def test_managed_sources_load_native_pi_and_nunc_without_models(
                 'export default function (pi) {\n'
                 '  pi.on("session_start", () => {\n'
                 '    if (process.env.CAPTURE_OUT) {\n'
+                '      const parentTool = pi.getAllTools().find(t => t.name === "larva_parent");\n'
                 '      writeFileSync(process.env.CAPTURE_OUT, JSON.stringify({\n'
                 '        argv: process.argv,\n'
                 '        agentDir: process.env.PI_CODING_AGENT_DIR,\n'
+                '        parentModes: parentTool?.parameters?.properties?.mode?.enum ?? null,\n'
                 '      }));\n'
                 '    }\n'
                 '  });\n'
@@ -281,6 +283,7 @@ def test_managed_sources_load_native_pi_and_nunc_without_models(
 
         assert captured_file.is_file(), "Larva child launch did not execute capture extension"
         captured = json.loads(captured_file.read_text())
+        assert set(captured["parentModes"] or []) == {"report", "notify", "ask"}, captured
         extension_paths = [value for flag, value in zip(captured["argv"], captured["argv"][1:])
                            if flag == "-e" and value != str(capture_ext)]
         assert extension_paths, captured["argv"]

@@ -1,6 +1,6 @@
 # Agent Profile Configuration Management
 
-This repository is the public source of truth for reusable configuration across Pi Coding Agent (`1.10+`), Larva (`pi-larva@^0.11.0`), Nunc (`pi-nunc@^0.7.0`), and Vectl (`vectl>=0.9.4`).
+This repository is the public source of truth for reusable configuration across Pi Coding Agent (`1.10+`), Larva (`pi-larva@^0.12.0`), Nunc (`pi-nunc@^0.7.0`), and Vectl (`vectl>=0.9.4`).
 
 ## Repository Architecture
 

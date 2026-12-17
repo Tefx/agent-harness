@@ -70,7 +70,7 @@ uv sync --locked --group dev
 ./install.sh
 ```
 
-`./install.sh` compiles public (and optional `private/` overlay) configurations into `.build/`, deploys instructions, extensions, prompts, scripts, and MCP definitions into `~/.pi/agent/` via per-destination atomic replacement while preserving unmanaged local assets and credentials, updates `pi-larva@^0.11.0` / `pi-nunc@^0.7.0` when online, and synchronizes persona definitions into `$LARVA_HOME` (default `~/.larva`) via `scripts/sync_larva.py --prune`. Run `/reload` inside open Pi sessions to pick up changes immediately without interrupting active subagents or reminders.
+`./install.sh` compiles public (and optional `private/` overlay) configurations into `.build/`, deploys instructions, extensions, prompts, scripts, and MCP definitions into `~/.pi/agent/` via per-destination atomic replacement while preserving unmanaged local assets and credentials, updates `pi-larva@^0.12.0` / `pi-nunc@^0.7.0` when online, and synchronizes persona definitions into `$LARVA_HOME` (default `~/.larva`) via `scripts/sync_larva.py --prune`. Run `/reload` inside open Pi sessions to pick up changes immediately without interrupting active subagents or reminders.
 
 Verify offline invariants (and optional live-host deployment parity after `./install.sh`):
 
@@ -113,7 +113,7 @@ Setting `disable-model-invocation: true` in `SKILL.md` frontmatter restricts a s
 
 ### 3. Interactive Runtime, Package & Host Commands
 
-Installed extensions (`pi/extensions/`), `pi-larva@^0.11.0`, `pi-nunc@^0.7.0`, and Pi provide interactive session controls:
+Installed extensions (`pi/extensions/`), `pi-larva@^0.12.0`, `pi-nunc@^0.7.0`, and Pi provide interactive session controls:
 
 | Command | Source | Usage |
 |---|---|---|
