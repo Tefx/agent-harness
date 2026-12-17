@@ -141,7 +141,9 @@ async def _run_worker(node, cli, cwd, env):
         await request(1, "initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
                                         "clientInfo": {"name": "fixture", "version": "1"}})
         process.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
-        result = await request(2, "tools/call", {"name": "larva_subagent", "arguments": {
+        tools = {tool["name"]: tool for tool in (await request(2, "tools/list", {}))["tools"]}
+        assert "model" in tools["larva_subagent"]["inputSchema"]["properties"]
+        result = await request(3, "tools/call", {"name": "larva_subagent", "arguments": {
             "persona_id": "worker", "task": "Reply ok.", "cwd": str(cwd), "wait_for_completion": True,
         }})
         assert not result.get("isError"), result

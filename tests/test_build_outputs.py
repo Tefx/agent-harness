@@ -65,7 +65,7 @@ def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_
         "openrouter/x-ai/grok-4.7": 190_000,
     }
     assert settings["packages"] == [
-        "npm:pi-larva@^0.10.0", "npm:pi-nunc@^0.7.0",
+        "npm:pi-larva@^0.11.0", "npm:pi-nunc@^0.7.0",
     ]
     assert "larva" not in settings
     assert _json(output / "models.json") == _json(root / "pi/profile/models.base.json")
@@ -99,7 +99,7 @@ def test_overlay_build_renders_merged_profile_and_larva_configs(isolated_harness
     assert (output / "AGENTS.md").read_text() == (root / "pi/AGENTS.md").read_text().rstrip() + "\n\nLocal guidance.\n"
     settings = _json(output / "settings.base.merged.json")
     assert settings["theme"] == "example"
-    assert settings["packages"] == ["npm:pi-larva@^0.10.0", "npm:pi-nunc@^0.7.0", str(home / "local-extension")]
+    assert settings["packages"] == ["npm:pi-larva@^0.11.0", "npm:pi-nunc@^0.7.0", str(home / "local-extension")]
     providers = _json(output / "models.json")["providers"]
     assert providers == {**_json(root / "pi/profile/models.base.json")["providers"],
                          "example": {"baseUrl": "https://example.test"}}
