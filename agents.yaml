@@ -13,21 +13,21 @@ agents:
     model: fast
     thinking: high
   forgemaster:
-    model: frontier
+    model: lead
     variant: evidence-driven
     thinking: high
 
   # ── 2. Architecture, Science & Design (3) ──
   software-architect:
-    model: frontier
+    model: lead
     variant: contract-boundary
-    thinking: medium
+    thinking: high
   archimedes:
     model: frontier
     thinking: high
   uiux-designer:
-    model: frontier
-    thinking: medium
+    model: lead
+    thinking: high
 
   # ── 3. Vectl Control (2) ──
   vectl-planner:

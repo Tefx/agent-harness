@@ -25,6 +25,7 @@ def _write_fixture_repo(
     if models_yaml is None:
         models_yaml = (
             "default: provider/sol\n"
+            "lead: provider/lead\n"
             "frontier: provider/astra\n"
             "coder: provider/sol\n"
             "auditor_deep: provider/auditor-deep\n"
@@ -68,6 +69,7 @@ def test_baseline_slots_and_active_personas() -> None:
     models = yaml.safe_load((ROOT / "models.yaml").read_text())
     expected_slots = {
         "default",
+        "lead",
         "frontier",
         "coder",
         "auditor_deep",
@@ -79,8 +81,10 @@ def test_baseline_slots_and_active_personas() -> None:
     config = module.load_configuration(ROOT, None)
     assert config.active
     for ident, slot, thinking in (
-        ("forgemaster", "frontier", "high"),
-        ("software-architect", "frontier", "medium"),
+        ("forgemaster", "lead", "high"),
+        ("software-architect", "lead", "high"),
+        ("uiux-designer", "lead", "high"),
+        ("archimedes", "frontier", "high"),
         ("vectl-planner", "auditor_graph", "high"),
         ("general", "fast", "high"),
     ):

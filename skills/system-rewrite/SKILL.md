@@ -2,26 +2,27 @@
 name: system-rewrite
 description: >-
   Conservation and parity protocol for system rewrites, major-version
-  replacements, language/stack migrations, and multi-package consolidations.
-  Use whenever authoring, planning, implementing, or gate-auditing a rewrite or
-  replacement of an existing working system so preserved UX surfaces,
-  operational host guardrails, and battle-tested regression suites are never
-  silently lost to tautological new-spec certification.
+  replacements, language/stack migrations, multi-package consolidations, and
+  prototype-to-production promotions. Use whenever authoring, planning,
+  implementing, or gate-auditing a replacement or productionization of a
+  validated system or prototype so preserved UX surfaces, core mathematical/representation
+  operators, quantitative/streaming envelopes, operational host guardrails, and
+  regression suites are never silently lost to tautological new-spec certification.
 ---
 
 # System Rewrite & Replacement Conservation (`system-rewrite`)
 
 ## Purpose
 
-Replacing or consolidating a working system has a distinct failure mode absent from greenfield work: **unilateral deletion amnesia + tautological self-certification** (new spec lists deletions while under-specifying retained surfaces -> single coarse step re-synthesizes UI/adapters from scratch -> new stubbed tests assert the degraded skeleton -> Gate certifies `PASS` against the reduced spec). Enforce the four conservation rules below across architecture, planning, implementation, and cutover review.
+Replacing, consolidating, or productionizing a working system or validated algorithmic/research prototype has a distinct failure mode absent from greenfield work: **unilateral deletion amnesia + tautological self-certification** (new spec lists deletions or abstracts prototype math into qualitative prose while under-specifying retained surfaces/operators -> coarse step re-synthesizes UI, adapters, or naive literal/in-memory fallbacks from scratch -> new stubbed/toy tests assert the degraded skeleton -> Gate certifies `PASS` against the reduced spec). Enforce the four conservation rules below across architecture, planning, implementation, and cutover review.
 
 ## 1. Dual-Ledger Parity Baseline (`Explicit Deletion Ledger` × `Preserved Parity Baseline`)
 
-Pin the prior stable Git tag or commit (`baseline_ref`) at the top of the specification. Every existing capability in `baseline_ref` must be partitioned exhaustively:
-- **Explicit Deletion Ledger**: exact subsystems, commands, flags, formats, or platforms intentionally retired in this release.
+Pin the prior stable Git tag/commit or validated prototype reference (`baseline_ref`) at the top of the specification and carry domain/algorithm reference docs into `authority_refs`. Every existing capability and constitutive envelope in `baseline_ref` must be partitioned exhaustively:
+- **Explicit Deletion Ledger**: exact subsystems, commands, flags, formats, legacy shims, or platforms intentionally retired in this release.
 - **Preserved Parity Baseline** (default inheritance for everything **not** in the Deletion Ledger):
   1. **Interactive UX & Visual State Hierarchy**: CLI/TUI/GUI status-bar indicators, mode/state badges, interactive selectors/previews, multi-tab consoles/workbenches, borders, and custom message renderers. Never silently downgrade rich interactive surfaces into bare ASCII strings or single-line prose summaries.
-  2. **Host-Protocol & Operational Guardrails**: credential/auth-file projection into isolated child/worker directories, oversized IPC/RPC payload handling (graceful bounded projection/compaction rather than killing completed child processes on large output frames), daemon version handover, and crash/lease recovery.
+  2. **Host-Protocol, Operational & Constitutive Quantitative Guardrails**: credential/auth-file projection into isolated child/worker directories, prefix/exclusion routing rules, oversized IPC/RPC payload handling (graceful bounded projection/compaction rather than killing completed child processes on large output frames), daemon version handover, idle-exit/orphan-reaping and crash/lease recovery, plus—when productionizing a validated quantitative/streaming prototype—its core representation/mathematical operators (e.g., reversible scaling, shared cross-series structure, semantic predictor mixing), matched-corpus density/accuracy baselines, and `O(batch)` streaming memory bounds (never demoted to `"non-blocking"` telemetry).
   3. **Regression Test Inheritance Matrix**: inventory preserved `baseline_ref` behavioral regression suites (UI interaction, memory/frame bounds, live credential/config wiring) via lightweight filename/test-title `ls`/`grep` (without reading multi-thousand-line test bodies in full during spec authoring) and map them to target test files before deleting legacy suites.
 
 ## 2. Port-Then-Trim Over Blank-Page Re-Synthesis ($\Pi_{\downarrow}$)

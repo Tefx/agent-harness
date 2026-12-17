@@ -3,6 +3,7 @@
 
 default: openai/gpt-6.2-sol
 
+lead: google-vertex/gemini-4-carbon
 frontier: openai/gpt-6.3-astra
 coder: openai/gpt-6.2-sol
 auditor_deep: openrouter/openai/gpt-6.2-sol
@@ -11,6 +12,7 @@ fast: google-vertex/gemini-4-hydrogen
 
 # Optional single-key OpenRouter routing example:
 # default: openrouter/openai/gpt-6.2-sol
+# lead: openrouter/google/gemini-4-carbon
 # frontier: openrouter/openai/gpt-6.3-astra
 # coder: openrouter/openai/gpt-6.2-sol
 # auditor_deep: openrouter/openai/gpt-6.2-sol

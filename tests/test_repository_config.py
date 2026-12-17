@@ -139,6 +139,7 @@ def test_active_agents_reference_existing_models_and_variants() -> None:
     assert set(agents) == SPAWNING_PERSONAS | NON_SPAWNING_PERSONAS
     assert set(models) == {
         "default",
+        "lead",
         "frontier",
         "coder",
         "auditor_deep",
