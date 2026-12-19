@@ -140,6 +140,7 @@ def test_active_agents_reference_existing_models_and_variants() -> None:
     assert set(models) == {
         "default",
         "lead",
+        "architect",
         "frontier",
         "coder",
         "auditor_deep",

@@ -19,14 +19,14 @@ agents:
 
   # ── 2. Architecture, Science & Design (3) ──
   software-architect:
-    model: lead
+    model: architect
     variant: contract-boundary
     thinking: high
   archimedes:
     model: frontier
     thinking: high
   uiux-designer:
-    model: lead
+    model: architect
     thinking: high
 
   # ── 3. Vectl Control (2) ──
