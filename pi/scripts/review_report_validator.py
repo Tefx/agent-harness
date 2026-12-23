@@ -99,6 +99,13 @@ def _nonempty_string(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip()) and value == value.strip()
 
 
+def _validate_target_ref(value: Any, label: str, errors: list[str]) -> None:
+    if not _nonempty_string(value):
+        errors.append(f"{label} must be a non-empty target reference")
+    elif value.startswith("git:") and not GIT_IMMUTABLE_REF_RE.fullmatch(value):
+        errors.append(f"{label} git: references must be an immutable hex commit OID")
+
+
 def _string_array(value: Any, *, nonempty: bool = False) -> bool:
     return (
         isinstance(value, list)
@@ -165,8 +172,7 @@ def _validate_gate(report: dict[str, Any]) -> list[str]:
         errors.append(f"schema_version must be {GATE_SCHEMA_VERSION}")
     if report["reviewer"] != "gate-reviewer":
         errors.append("reviewer must be gate-reviewer")
-    if not _nonempty_string(report["target_ref"]):
-        errors.append("target_ref must be a non-empty target reference")
+    _validate_target_ref(report["target_ref"], "target_ref", errors)
     _enum(report["status"], GATE_STATUSES, "status", errors)
     _enum(report["review_kind"], REVIEW_KINDS, "review_kind", errors)
     _enum(report["review_mode"], REVIEW_MODES, "review_mode", errors)
@@ -256,8 +262,7 @@ def _validate_verifier(report: dict[str, Any]) -> list[str]:
         errors.append(f"schema_version must be {VERIFIER_SCHEMA_VERSION}")
     if not _nonempty_string(report["verifier_id"]):
         errors.append("verifier_id must be a non-empty string")
-    if not _nonempty_string(report["target_ref"]):
-        errors.append("target_ref must be a non-empty target reference")
+    _validate_target_ref(report["target_ref"], "target_ref", errors)
     if not _string_array(report["scope"], nonempty=True):
         errors.append("scope must be a non-empty unique string array")
     _validate_ref_array(report["authority_refs"], "authority_refs", errors, nonempty=True)
@@ -372,11 +377,10 @@ def _validate_binding_schema(binding: Any, expected_kind: str = "auto") -> tuple
     else:
         string_fields.append("verifier_id")
     for field in string_fields:
-        if not _nonempty_string(binding[field]):
+        if field == "target_ref":
+            _validate_target_ref(binding[field], "binding.target_ref", errors)
+        elif not _nonempty_string(binding[field]):
             errors.append(f"binding.{field} must be a non-empty string")
-    if isinstance(binding.get("target_ref"), str) and binding["target_ref"].startswith("git:"):
-        if not GIT_IMMUTABLE_REF_RE.fullmatch(binding["target_ref"]):
-            errors.append("binding.target_ref git: references must be an immutable hex commit OID")
     for field in array_fields:
         if not _string_array(binding[field], nonempty=field in {"scope", "authority_refs", "requirement_ids"}):
             errors.append(f"binding.{field} must be a unique string array")

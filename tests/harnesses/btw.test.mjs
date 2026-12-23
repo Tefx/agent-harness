@@ -788,7 +788,13 @@ test("btw preserves mainSessionFile for normal personas and omits it for blind-t
         PI_BTW_SIDE_ID: undefined,
       },
       async () => {
-        const parent = createHarnessHost({ sessionFile: "/tmp/secret-parent-session.jsonl" });
+        const parent = createHarnessHost({
+          sessionFile: "/tmp/secret-parent-session.jsonl",
+          branch: [
+            { type: "compaction", details: { nunc: { slots: [{ id: "s1", text: "INTERNAL_SRC_NUNC_SECRET" }] } } },
+            { type: "message", message: { role: "user", content: "Inspect INTERNAL_SRC_TURN_SECRET" } },
+          ],
+        });
         btwExtension(parent.api);
         await parent.emit("session_start", { reason: "startup" });
 
@@ -804,6 +810,7 @@ test("btw preserves mainSessionFile for normal personas and omits it for blind-t
           cwd: "/tmp/workspace-blind",
           flags: { "larva-persona": "general" },
         });
+        let activeSidePersona = "blind-tester";
         // Real pi-larva runtime-state payload shape: activePersona is { id, specDigest }
         side.api.events = {
           emit(channel, payload) {
@@ -811,7 +818,7 @@ test("btw preserves mainSessionFile for normal personas and omits it for blind-t
               payload.reply({
                 schemaVersion: 1,
                 readiness: "ready",
-                activePersona: { id: "blind-tester", specDigest: "sha256:deadbeef" },
+                activePersona: { id: activeSidePersona, specDigest: "sha256:deadbeef" },
               });
             }
           },
@@ -834,7 +841,45 @@ test("btw preserves mainSessionFile for normal personas and omits it for blind-t
             const injected = promptEvent.systemPromptOptions.sections["btw_parent_context"];
             assert.ok(injected, "side should receive parent context section");
             assert.doesNotMatch(injected, /secret-parent-session\.jsonl/);
+            assert.doesNotMatch(injected, /INTERNAL_SRC_NUNC_SECRET/);
+            assert.doesNotMatch(injected, /INTERNAL_SRC_TURN_SECRET/);
             await side.emit("session_shutdown", { reason: "quit" });
+          },
+        );
+
+        // Normal side switched mid-session into blind-tester must also scrub inherited parent context.
+        const openNormal = await btwOpen.execute("call-normal", { persona: "general", context: "Public CLI contract" }, undefined, undefined, parent.ctx);
+        assert.equal(openNormal.details.ok, true);
+        const normEnv = extractEnvFromRexArgs(parent.execCalls[1].args);
+        activeSidePersona = "general";
+        const side2 = createHarnessHost({
+          sessionId: "sess-side-switch",
+          sessionFile: undefined,
+          cwd: "/tmp/workspace-blind",
+          flags: { "larva-persona": "general" },
+        });
+        side2.api.events = side.api.events;
+        await withEnv(
+          {
+            REX_BLOCK: "block:side-switch",
+            PI_BTW_PARENT_SOCK: normEnv.PI_BTW_PARENT_SOCK,
+            PI_BTW_ATTACHMENT_ID: normEnv.PI_BTW_ATTACHMENT_ID,
+            PI_BTW_SIDE_ID: normEnv.PI_BTW_SIDE_ID,
+          },
+          async () => {
+            btwExtension(side2.api);
+            await side2.emit("session_start", { reason: "startup" });
+            const e1 = { systemPromptOptions: { sections: {} } };
+            await side2.emit("before_agent_start", e1);
+            assert.match(e1.systemPromptOptions.sections["btw_parent_context"], /INTERNAL_SRC_NUNC_SECRET/);
+
+            activeSidePersona = "blind-tester";
+            await side2.emit("agent_settled", {});
+            const e2 = { systemPromptOptions: { sections: {} } };
+            await side2.emit("before_agent_start", e2);
+            assert.doesNotMatch(e2.systemPromptOptions.sections["btw_parent_context"], /secret-parent-session\.jsonl|INTERNAL_SRC_NUNC_SECRET|INTERNAL_SRC_TURN_SECRET/);
+            assert.match(e2.systemPromptOptions.sections["btw_parent_context"], /Public CLI contract/);
+            await side2.emit("session_shutdown", { reason: "quit" });
           },
         );
         await parent.emit("session_shutdown", { reason: "quit" });

@@ -206,11 +206,15 @@ def managed_personas_path(larva_home: Path | None = None) -> Path:
     return base / ".managed-personas.json"
 
 
-def _is_valid_tool_entry(name: Any) -> bool:
+MCP_DENY_TOOL = re.compile(r"^mcp__[A-Za-z0-9][A-Za-z0-9_-]*__(?:\*|[A-Za-z0-9_][A-Za-z0-9_*-]*)$")
+
+
+def _is_valid_tool_entry(name: Any, *, mode: str = "allow") -> bool:
     if not isinstance(name, str) or not name or name != name.strip():
         return False
     if name.startswith("mcp__"):
-        return bool(MCP_ALLOW_TOOL.fullmatch(name))
+        pattern = MCP_DENY_TOOL if mode == "deny" else MCP_ALLOW_TOOL
+        return bool(pattern.fullmatch(name))
     return name == name.lower()
 
 
@@ -219,7 +223,7 @@ def _tool_policy(value: Any, label: str) -> dict[str, list[str]]:
     if set(policy) not in ({"allow"}, {"deny"}):
         raise ValueError(f"{label} must declare exactly one of allow or deny")
     mode, tools = next(iter(policy.items()))
-    if not isinstance(tools, list) or not tools or not all(_is_valid_tool_entry(name) for name in tools):
+    if not isinstance(tools, list) or not tools or not all(_is_valid_tool_entry(name, mode=mode) for name in tools):
         raise ValueError(f"{label}.{mode} must be a non-empty list of tool names")
     if mode == "allow":
         unsupported = sorted(

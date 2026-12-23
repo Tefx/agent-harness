@@ -311,16 +311,6 @@ def _build_mcp(
     return {**merged, "mcpServers": convert_mcp_servers_to_pi(servers)}
 
 
-def _models_has_inline_secrets(models: dict) -> bool:
-    providers = models.get("providers")
-    if not isinstance(providers, dict):
-        return False
-    for provider in providers.values():
-        if isinstance(provider, dict) and isinstance(provider.get("apiKey"), str) and provider["apiKey"].strip():
-            return True
-    return False
-
-
 def _require_durable_checkout(root: Path) -> None:
     if os.environ.get("HARNESS_ALLOW_EPHEMERAL_INSTALL") == "1":
         return
@@ -381,8 +371,7 @@ def render(
 
     _atomic_replace_file(output / "AGENTS.md", instructions.encode(), 0o644)
     _write_json(output / "settings.base.merged.json", settings)
-    models_mode = 0o600 if _models_has_inline_secrets(models) else 0o644
-    _write_json(output / "models.json", models, models_mode)
+    _write_json(output / "models.json", models, 0o600)
     _write_json(output / "mcp.json", mcp)
     for name, value in larva.items():
         _write_json(output / "larva" / f"{name}.json", value, 0o644)
@@ -536,9 +525,10 @@ def _require_directory_path(directory: Path) -> None:
         raise ValueError(f"Install directory must not be a symlink or regular file: {directory}")
 
 
-def _semver_key(match: re.Match[str]) -> tuple[int, int, int, int, str]:
+def _semver_key(match: re.Match[str]) -> tuple[int, int, int, int, tuple[tuple[int, int | str], ...]]:
     major, minor, patch, pre = match.groups()
-    return (int(major), int(minor), int(patch), 0 if pre else 1, pre or "")
+    pre_parts = tuple((0, int(part)) if part.isdigit() else (1, part) for part in pre.split(".")) if pre else ()
+    return (int(major), int(minor), int(patch), 0 if pre else 1, pre_parts)
 
 
 def npm_package_needs_update(modules: Path, spec: str) -> bool:
@@ -625,8 +615,7 @@ def install(root: Path, overlay: Path | None, home: Path, pi_dir: Path, output: 
         if dest.is_symlink():
             _write_json(dest, read_json(dest, optional=True))
     _atomic_replace_file(pi_dir / "AGENTS.md", (output / "AGENTS.md").read_bytes(), 0o644)
-    models_mode = 0o600 if _models_has_inline_secrets(read_json(output / "models.json")) else 0o644
-    _atomic_replace_file(pi_dir / "models.json", (output / "models.json").read_bytes(), models_mode)
+    _atomic_replace_file(pi_dir / "models.json", (output / "models.json").read_bytes(), 0o600)
     for name in (*LARVA_CONFIGS, "model-map.codex"):
         filename = f"{name}.json"
         _atomic_replace_file(larva / filename, (output / "larva" / filename).read_bytes(), 0o644)

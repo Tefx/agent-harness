@@ -82,8 +82,8 @@ def test_overlay_install_then_public_reconciles_only_managed_assets(isolated_har
     assert not (pi / "mcp-onboarding.json").is_symlink()
     assert get(pi / "mcp-onboarding.json") == {"fixture": True}
     for target in (build, pi):
-        for name in ("AGENTS.md", "models.json"):
-            assert stat.S_IMODE((target / name).stat().st_mode) == 0o644
+        assert stat.S_IMODE((target / "AGENTS.md").stat().st_mode) == 0o644
+        assert stat.S_IMODE((target / "models.json").stat().st_mode) == 0o600
         assert stat.S_IMODE((target / "mcp.json").stat().st_mode) == 0o600
     assert stat.S_IMODE((build / "settings.base.merged.json").stat().st_mode) == 0o600
     for name in ("settings.json", "trust.json", "mcp-onboarding.json", ".harness-managed.json"):

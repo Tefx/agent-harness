@@ -51,7 +51,7 @@ export const MAX_DEDUP_RING = 128;
 export const MAX_SUN_PATH_BYTES = 96;
 
 export const PERSONA_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-export const MAX_PERSONA_LEN = 64;
+export const MAX_PERSONA_LEN = 128;
 
 // ── Wire Types ──
 
@@ -98,6 +98,7 @@ export type SideToMainMessage =
       op: "status";
       sideId: string;
       status: SideStatus;
+      persona?: string;
       topic?: string;
       turnCount: number;
     }

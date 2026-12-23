@@ -388,8 +388,7 @@ function isGoogleGeminiMessage(msg: AssistantMessageLike | undefined): boolean {
     msg.provider === "google" ||
     msg.provider === "google-generative-ai" ||
     msg.provider === "google-gemini-cli" ||
-    api === "google-generative-ai" ||
-    api === "google-vertex"
+    (api !== undefined && GOOGLE_THOUGHT_SIGNATURE_APIS.has(api))
   );
 }
 

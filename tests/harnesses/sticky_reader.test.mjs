@@ -106,6 +106,24 @@ test("sticky-reader refreshes content on session_tree, closes overlay on off, pi
     .join("");
   assert.ok(joinedCode.includes(longCodeToken), `Full-width code line lost characters: ${joinedCode}`);
 
+  // Four-backtick fenced code block containing literal indented triple-backticks preserves all code lines.
+  branch = [
+    { type: "message", message: { role: "assistant", content: [{ type: "text", text: "````md\nbefore\n  ```ts\n  const x = 1;\n  ```\nafter\n````" }] } },
+  ];
+  await handlers.get("session_tree")({}, ctx);
+  const nestedFenceRendered = renderPlain(50);
+  assert.match(nestedFenceRendered, /```ts/);
+  assert.match(nestedFenceRendered, /const x = 1;/);
+  assert.match(nestedFenceRendered, /after/);
+
+  // Rapid off -> on toggle before microtask teardown must not clobber the newly attached overlay.
+  await commands.get("sticky-reader").handler("off", ctx);
+  await commands.get("sticky-reader").handler("on", ctx);
+  await new Promise((r) => setTimeout(r, 0));
+  const closeBeforeFinalOff = closeCount;
+  await commands.get("sticky-reader").handler("off", ctx);
+  assert.equal(closeCount, closeBeforeFinalOff + 1);
+
   branch = [];
   await handlers.get("session_tree")({}, ctx);
   assert.doesNotMatch(renderPlain(), /TAIL99/);

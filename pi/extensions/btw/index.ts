@@ -319,6 +319,13 @@ function registerMainRole(pi: ExtensionAPI): void {
       const record = liveSides.get(sideId);
       if (!record || record.socket !== socket) return;
       if (raw.status === "idle" || raw.status === "working") record.status = raw.status;
+      if (typeof raw.persona === "string" && raw.persona.trim()) {
+        try {
+          record.persona = validatePersona(raw.persona.trim());
+        } catch {
+          // Ignore malformed persona updates from side.
+        }
+      }
       if (typeof raw.topic === "string" && raw.topic.trim()) record.topic = truncateUtf8(raw.topic.trim(), 96);
       if (typeof raw.turnCount === "number" && Number.isFinite(raw.turnCount) && raw.turnCount >= 0) {
         record.turnCount = Math.floor(raw.turnCount);
@@ -584,10 +591,11 @@ function registerMainRole(pi: ExtensionAPI): void {
 
     const parentSock = await ensureServer();
     const sideId = generateHexId(6);
-    const branchEntries = ctx.sessionManager.getBranch();
+    const isBlindTester = persona === "blind-tester";
+    const branchEntries = isBlindTester ? [] : ctx.sessionManager.getBranch();
     const snapshot = buildParentContextSnapshot({
       cwd: ctx.cwd,
-      mainSessionFile: persona === "blind-tester" ? undefined : ctx.sessionManager.getSessionFile(),
+      mainSessionFile: isBlindTester ? undefined : ctx.sessionManager.getSessionFile(),
       branchEntries,
       extraContext: opts.context,
     });
@@ -923,26 +931,26 @@ function resolveEffectiveSidePersona(pi: ExtensionAPI): string {
   try {
     const events = (pi as { events?: { emit?: (channel: string, payload: unknown) => void } }).events;
     if (typeof events?.emit === "function") {
-      const reply: { state?: { activePersona?: unknown; personaId?: unknown; active_persona?: unknown } } = {};
+      const reply: { state?: { readiness?: unknown; activePersona?: { id?: unknown } | string | null } } = {};
       events.emit(LARVA_GET_RUNTIME_STATE_EVENT, {
         reply: (state: unknown) => {
           if (state && typeof state === "object") {
-            reply.state = state as { activePersona?: unknown; personaId?: unknown; active_persona?: unknown };
+            reply.state = state as { readiness?: unknown; activePersona?: { id?: unknown } | string | null };
           }
         },
       });
-      const rawActive = reply.state?.activePersona;
-      const activeObjId =
-        rawActive && typeof rawActive === "object" && "id" in rawActive
-          ? (rawActive as { id?: unknown }).id
-          : undefined;
-      const candidate =
-        (typeof activeObjId === "string" ? activeObjId : undefined) ??
-        (typeof rawActive === "string" ? rawActive : undefined) ??
-        reply.state?.personaId ??
-        reply.state?.active_persona;
-      if (typeof candidate === "string" && candidate.trim()) {
-        activePersona = candidate.trim();
+      const readiness = reply.state?.readiness;
+      if (readiness === undefined || readiness === "ready" || readiness === "reloading") {
+        const rawActive = reply.state?.activePersona;
+        const candidate =
+          rawActive && typeof rawActive === "object" && "id" in rawActive
+            ? rawActive.id
+            : typeof rawActive === "string"
+              ? rawActive
+              : undefined;
+        if (typeof candidate === "string" && candidate.trim()) {
+          activePersona = candidate.trim();
+        }
       }
     }
   } catch {
@@ -966,6 +974,7 @@ function registerSideRole(pi: ExtensionAPI): void {
   let detached = false;
   let currentCtx: ExtensionContext | undefined;
   let socket: Socket | undefined;
+  let socketWelcomed = false;
   let parentContext: ParentContextSnapshot | undefined;
   let status: SideStatus = "idle";
 
@@ -1000,6 +1009,7 @@ function registerSideRole(pi: ExtensionAPI): void {
   const closeSocket = () => {
     const s = socket;
     socket = undefined;
+    socketWelcomed = false;
     if (s && !s.destroyed) s.destroy();
   };
 
@@ -1026,12 +1036,13 @@ function registerSideRole(pi: ExtensionAPI): void {
   };
 
   const sendStatusUpdate = () => {
-    if (!socket || detached || shuttingDown) return;
+    if (!socket || !socketWelcomed || detached || shuttingDown) return;
     const { topic, turnCount } = currentMetrics();
     writeNdjson(socket, {
       op: "status",
       sideId,
       status,
+      persona: resolveEffectiveSidePersona(pi),
       topic,
       turnCount,
     });
@@ -1154,6 +1165,7 @@ function registerSideRole(pi: ExtensionAPI): void {
         welcomed: false,
         resolveWelcome: (welcome: Extract<MainToSideMessage, { op: "welcome" }>) => {
           if (welcome.ok) {
+            if (socket === conn) socketWelcomed = true;
             reconnectDeadlineMs = 0;
             reconnectAttempt = 0;
             if (welcome.context) parentContext = welcome.context;
@@ -1189,10 +1201,13 @@ function registerSideRole(pi: ExtensionAPI): void {
       });
       conn.on("close", () => {
         const wasCurrent = socket === conn;
-        if (wasCurrent) socket = undefined;
+        if (wasCurrent) {
+          socket = undefined;
+          socketWelcomed = false;
+        }
         if (!settled) {
           finish({ ok: false, error: "Connection closed before welcome." });
-        } else if (wasCurrent && !detached && !shuttingDown && sessionActive) {
+        } else if (connState.welcomed && wasCurrent && !detached && !shuttingDown && sessionActive) {
           rejectAllPushes("Connection to main session closed before push acknowledgment (outcome unknown).");
           scheduleReconnect();
         }
@@ -1217,7 +1232,7 @@ function registerSideRole(pi: ExtensionAPI): void {
     if (Buffer.byteLength(content, "utf8") > MAX_PUSH_BYTES) {
       return { ok: false, status: "rejected", error: `Push content exceeds ${MAX_PUSH_BYTES} bytes.` };
     }
-    if (!socket || socket.destroyed || !socket.writable) {
+    if (!socket || !socketWelcomed || socket.destroyed || !socket.writable) {
       return { ok: false, status: "rejected", error: "Main session is currently disconnected." };
     }
 
@@ -1303,6 +1318,17 @@ function registerSideRole(pi: ExtensionAPI): void {
 
   pi.on("before_agent_start", (event) => {
     if (!parentContext || detached) return;
+    if (resolveEffectiveSidePersona(pi) === "blind-tester") {
+      event.systemPromptOptions.sections ??= {};
+      event.systemPromptOptions.sections["btw_parent_context"] = formatParentContextSection({
+        cwd: parentContext.cwd,
+        nuncStatus: "empty",
+        nuncSlots: [],
+        recentTurns: [],
+        ...(parentContext.extraContext ? { extraContext: parentContext.extraContext } : {}),
+      });
+      return;
+    }
     event.systemPromptOptions.sections ??= {};
     event.systemPromptOptions.sections["btw_parent_context"] = formatParentContextSection(parentContext);
   });

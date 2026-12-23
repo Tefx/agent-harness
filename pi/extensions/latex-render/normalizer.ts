@@ -492,7 +492,7 @@ function substituteMacroParams(body: string, args: string[], remainingBudget: nu
   let out = "";
   let i = 0;
   while (i < body.length) {
-    if (body[i] === "#" && i + 1 < body.length && body[i + 1]! >= "1" && body[i + 1]! <= "9") {
+    if (body[i] === "#" && !isEscaped(body, i) && i + 1 < body.length && body[i + 1]! >= "1" && body[i + 1]! <= "9") {
       const idx = Number(body[i + 1]!) - 1;
       if (idx < args.length) {
         const arg = args[idx]!;

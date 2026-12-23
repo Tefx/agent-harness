@@ -120,9 +120,18 @@ function sanitizeEngineError(err: unknown): string {
 function candidatePackageRoots(): string[] {
   const roots: string[] = [];
   if (process.env.PI_LATEX_RENDER_DEPS_DIR) {
-    roots.push(join(process.env.PI_LATEX_RENDER_DEPS_DIR, "package.json"));
+    const rawDeps = process.env.PI_LATEX_RENDER_DEPS_DIR;
+    const expandedDeps = rawDeps === "~" ? homedir() : rawDeps.startsWith("~/") ? join(homedir(), rawDeps.slice(2)) : rawDeps;
+    roots.push(join(expandedDeps, "package.json"));
   }
-  const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+  const rawAgent = process.env.PI_CODING_AGENT_DIR;
+  const agentDir = rawAgent
+    ? rawAgent === "~"
+      ? homedir()
+      : rawAgent.startsWith("~/")
+        ? join(homedir(), rawAgent.slice(2))
+        : rawAgent
+    : join(homedir(), ".pi", "agent");
   roots.push(join(agentDir, "cache", "latex-render-deps", "package.json"));
   roots.push(join(agentDir, "npm", "package.json"));
   return roots;
@@ -398,7 +407,7 @@ export class LatexImageCache {
       const fontFiles = needsTextFont ? getSystemFontFiles() : [];
       const resvg = new engine.Resvg(preparedSvg, {
         font: {
-          loadSystemFonts: false,
+          loadSystemFonts: needsTextFont && fontFiles.length === 0,
           ...(fontFiles.length > 0
             ? { fontFiles, defaultFontFamily: "Times New Roman" }
             : {}),

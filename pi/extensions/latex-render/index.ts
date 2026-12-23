@@ -255,7 +255,7 @@ export class LatexRenderController {
     const linkTargets: string[] = [];
     const linkToken = (idx: number) => `\u{e0fe}LINK_${idx}\u{e0fe}`;
     const linkMasked = masked.replace(
-      /(\]\()([^)\s\n]+(?:\([^)\s\n]*\)[^)\s\n]*)*)(\))/g,
+      /(\]\()([^)\s\n]+(?:\([^)\s\n]*\)[^)\s\n]*)*)((?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?\))/g,
       (full, open: string, dest: string, close: string) => {
         if (!dest.includes("$") && !dest.includes("\\(") && !dest.includes("\\[")) return full;
         const idx = linkTargets.length;

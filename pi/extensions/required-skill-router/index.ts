@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { isAbsolute, resolve as resolvePath } from "node:path";
+import { isAbsolute, posix, resolve as resolvePath } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 type SkillTag = {
@@ -11,7 +11,7 @@ const TAG_RE = /\[REQUIRES_SKILL:\s*([a-z0-9][a-z0-9-]{0,63})\s*\]/gi;
 const FIELD_RE = /(?:^|\n)\s*required_skills\s*:\s*(?:\[([^\]]+)\]|\n((?:\s*-\s*[a-z0-9][a-z0-9-]{0,63}\s*\n?)+))/gi;
 const ITEM_RE = /[a-z0-9][a-z0-9-]{0,63}/gi;
 const SAFE_REDIRECT_RE = /(?:^|\s)(?:\d*|&)?>>?\s*(?:\/dev\/null\b|&\d+)/g;
-const MUTATING_BASH_RE = /(^|[;&|]\s*)(rm\s|mv\s|cp\s|touch\s|mkdir\s|rmdir\s|chmod\s|chown\s|install\s|tee\s|python3?\s+-c\s|node\s+-e\s|npm\s+(install|i)\b|pnpm\s+(install|add)\b|yarn\s+add\b)|\s(>|>>|2>|&>)\s*\S/;
+const MUTATING_BASH_RE = /(^|[;&|]\s*)(rm\s|mv\s|cp\s|touch\s|mkdir\s|rmdir\s|chmod\s|chown\s|install\s|tee\s|python3?\s+-c\s|node\s+-e\s|npm\s+(install|i)\b|pnpm\s+(install|add)\b|yarn\s+add\b|git\s+(?:add|commit|push|reset|checkout|switch|rebase|merge|cherry-pick|stash|clean|rm|mv)\b)|\s(>|>>|2>|&>)\s*\S/;
 const MUTATING_CODEMODE_RE = /\btools\.(?:edit|write)\s*\(/;
 const CODEMODE_BASH_CALL_RE = /\btools\.bash\s*\(/g;
 const CODEMODE_BASH_LITERAL_CMD_RE = /\btools\.bash\s*\(\s*\{[^}]*\bcommand\s*:\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|`([^`\\]*(?:\\.[^`\\]*)*)`)/g;
@@ -21,7 +21,8 @@ const LARVA_GET_RUNTIME_STATE_EVENT = "larva:get-runtime-state:v1";
 const BLIND_ALLOWED_DOC_EXT_RE = /\.(?:md|mdx|rst|txt|json|yaml|yml|toml|proto|graphql|sql|d\.ts|h|hpp)$/i;
 const SKILL_EXPANSION_PREFIX_RE = /^<skill\s+name="([^"]+)"\s+location="([^"]+)">\r?\n[\s\S]*?\r?\n<\/skill>(?:\r?\n\r?\n([\s\S]*))?$/;
 const CODEGRAPH_EXPLORE_TOOL_RE = /^(?:mcp__[a-z0-9_-]+__)?codegraph_explore$/i;
-const CODEMODE_CODEGRAPH_NO_PROJECT_RE = /\btools\.(?:mcp__[a-z0-9_-]+__)?codegraph_explore\s*\(\s*\{(?![^}]*\bprojectPath\s*:)/;
+const CODEMODE_CODEGRAPH_CALL_RE = /\btools\.(?:mcp__[a-z0-9_-]+__)?codegraph_explore\s*\(/g;
+const CODEMODE_CODEGRAPH_ABS_PROJECT_RE = /\btools\.(?:mcp__[a-z0-9_-]+__)?codegraph_explore\s*\(\s*\{[^}]*\bprojectPath\s*:\s*(?:"(\/[^"\\]*(?:\\.[^"\\]*)*)"|'(\/[^'\\]*(?:\\.[^'\\]*)*)'|`(\/[^`$\\]*(?:\\.[^`$\\]*)*)`)/g;
 const PATCH_STAMPED_NEW_TEST_FILE_RE =
   /(?:^|[_.-])(?:(?:wave|phase|step|hotfix|bugfix|gate|pr|issue)[_-]?\d*[_.-]+(?:closure|audit|hardening|remediation|regression|fixes)|r\d+[_.-]+(?:closure|audit|hardening|remediation|regression|fixes)|(?:closure|remediation|hardening)[_.-]+(?:test|tests|spec))\b/i;
 
@@ -82,10 +83,12 @@ export function isBlindTesterSystemPrompt(systemPrompt: string): boolean {
 }
 
 export function isAllowedBlindTesterPath(rawPath: string, mode: "read" | "search" | "write" = "read"): boolean {
-  const norm = String(rawPath || "").trim().replace(/\\/g, "/").replace(/^\.\//, "");
-  if (!norm || norm === ".") return false;
+  const cleaned = String(rawPath || "").trim().replace(/\\/g, "/");
+  if (!cleaned) return false;
+  const norm = posix.normalize(cleaned).replace(/^\.\//, "");
+  if (!norm || norm === "." || norm === ".." || norm.startsWith("../")) return false;
   const low = norm.toLowerCase();
-  if (low === "src" || low.startsWith("src/") || low.includes("/src/")) {
+  if (low === "src" || low.startsWith("src/") || low.includes("/src/") || low.endsWith("/src")) {
     return false;
   }
   if (
@@ -159,9 +162,22 @@ export function shouldBlockBlindTesterToolCall(toolName: string, input: unknown)
         reason: "Blocked by blind-tester (Gamma_5) information barrier: codegraph_explore is forbidden in codemode.",
       };
     }
-    for (const match of code.matchAll(/\btools\.(read|grep|find|ls|edit|write)\s*\(\s*\{[^}]*\bpath\s*:\s*["'`]([^"'`]+)["'`]/g)) {
+    const fsCalls = [...code.matchAll(/\btools\.(read|grep|find|ls|edit|write)\s*\(/g)];
+    const literalFsCalls = [
+      ...code.matchAll(
+        /\btools\.(read|grep|find|ls|edit|write)\s*\(\s*\{[^}]*\bpath\s*:\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|`([^`$\\]*(?:\\.[^`$\\]*)*)`)/g,
+      ),
+    ];
+    if (literalFsCalls.length < fsCalls.length) {
+      return {
+        block: true,
+        reason:
+          "Blocked by blind-tester (Gamma_5) information barrier: every codemode filesystem call must declare an explicit literal allowed path.",
+      };
+    }
+    for (const match of literalFsCalls) {
       const subTool = match[1];
-      const subPath = match[2] ?? "";
+      const subPath = match[2] ?? match[3] ?? match[4] ?? "";
       const mode = subTool === "edit" || subTool === "write" ? "write" : subTool === "read" ? "read" : "search";
       if (!isAllowedBlindTesterPath(subPath, mode)) {
         return {
@@ -230,7 +246,8 @@ export function shouldBlockUniversalToolAdmission(
   }
   if (toolName === "codemode") {
     const code = String(record.code ?? "");
-    if (CODEMODE_CODEGRAPH_NO_PROJECT_RE.test(code)) {
+    const cgCalls = [...code.matchAll(CODEMODE_CODEGRAPH_CALL_RE)].length;
+    if (cgCalls > 0 && [...code.matchAll(CODEMODE_CODEGRAPH_ABS_PROJECT_RE)].length < cgCalls) {
       return {
         block: true,
         reason: "codegraph_explore inside codemode requires an explicit absolute projectPath.",
@@ -391,7 +408,10 @@ export function isMutatingCodemodeCode(code: string): boolean {
     // Non-literal or dynamically constructed bash command cannot be proven read-only.
     return true;
   }
-  return literalMatches.some((m) => isMutatingBashCommand(m[1] ?? m[2] ?? m[3] ?? ""));
+  return literalMatches.some((m) => {
+    if (m[3] !== undefined && m[3].includes("${")) return true;
+    return isMutatingBashCommand(m[1] ?? m[2] ?? m[3] ?? "");
+  });
 }
 
 function isBlockedTool(toolName: string, input: unknown, missingSkills: string[]) {
