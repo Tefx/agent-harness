@@ -13,9 +13,15 @@ type ReloadStash = {
 const RELOAD_STASH_SYMBOL = Symbol.for("pi.reminder.reload-stash");
 const TIMER_EVENT_PREFIX = "[TIMER_EVENT] ";
 const REMINDER_STATE_ENTRY_TYPE = "reminder_state";
+const SINGLE_SHOT_SECTION_ID = "pi_runtime_mode";
+const SINGLE_SHOT_MARKER = "<!-- pi-runtime-mode:single-shot -->";
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const LEGACY_RELOAD_GRACE_MS = 5_000;
 const RELOAD_SNAPSHOT_TTL_MS = 15_000;
+
+function isSingleShotMode(ctx: ExtensionContext | undefined): boolean {
+  return ctx?.mode === "print" || ctx?.mode === "json";
+}
 
 function getReloadStash(): ReloadStash {
   const host = globalThis as typeof globalThis & { [RELOAD_STASH_SYMBOL]?: ReloadStash };
@@ -297,6 +303,30 @@ export default function (pi: ExtensionAPI) {
     flushDeferredAfterCompaction();
   });
 
+  pi.on("before_agent_start", (event, ctx) => {
+    const promptOptions = (
+      event as { systemPromptOptions?: { sections?: Record<string, string> } } | undefined
+    )?.systemPromptOptions;
+    if (!isSingleShotMode(ctx)) {
+      if (promptOptions?.sections) delete promptOptions.sections[SINGLE_SHOT_SECTION_ID];
+      return;
+    }
+    const guidance =
+      `${SINGLE_SHOT_MARKER}\n` +
+      "Runtime mode is single-shot (`print`/`json`): Pi exits immediately when this turn finishes, with no post-exit callback or reminder delivery. " +
+      "If this turn spawns subagents whose results it depends on, obtain them via a bounded `larva_subagent_wait` before finishing; do not schedule a reminder and yield.";
+    if (promptOptions) {
+      promptOptions.sections ??= {};
+      promptOptions.sections[SINGLE_SHOT_SECTION_ID] = guidance;
+      return;
+    }
+    const prompt = (event as { systemPrompt?: unknown } | undefined)?.systemPrompt;
+    if (typeof prompt !== "string" || prompt.includes(SINGLE_SHOT_MARKER)) return;
+    return {
+      systemPrompt: `${prompt}\n\n${guidance}\n`,
+    };
+  });
+
   pi.on("session_start", (event, ctx) => {
     context = ctx;
     sessionActive = true;
@@ -483,8 +513,14 @@ export default function (pi: ExtensionAPI) {
       delay_seconds: Type.Integer({ minimum: 1, maximum: 2147483 }),
       message: Type.String({ minLength: 1, maxLength: 4000 }),
     }),
-    async execute(_toolCallId, { delay_seconds, message }, signal) {
+    async execute(_toolCallId, { delay_seconds, message }, signal, _onUpdate, ctx) {
       if (signal?.aborted) throw new Error("Reminder scheduling cancelled.");
+      if (isSingleShotMode(ctx ?? context)) {
+        throw new Error(
+          "Reminders cannot fire in single-shot print/json mode because Pi exits as soon as this turn yields. " +
+          "Do not yield on a reminder; collect any dependent subagent results with a bounded larva_subagent_wait before finishing.",
+        );
+      }
       if (!sessionActive) throw new Error("Reminder session is inactive.");
       if (!Number.isInteger(delay_seconds) || delay_seconds < 1 || delay_seconds > 2147483) {
         throw new Error("delay_seconds must be an integer between 1 and 2147483.");

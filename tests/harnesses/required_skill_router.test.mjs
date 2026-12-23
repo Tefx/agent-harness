@@ -248,15 +248,31 @@ test("required-skill-router detects blind-tester via larva:resolve-system-prompt
     },
   });
   const ctx = { getSystemPrompt: () => "Plain base prompt", sessionManager: { getBranch: () => [] } };
-  const turn = await handlers.get("before_agent_start")(
-    { messageType: "user", prompt: "[REQUIRES_SKILL: dse-closure] Verify CLI", systemPrompt: "Plain base prompt" },
-    ctx,
-  );
-  assert.ok(turn?.systemPrompt.includes("<required_skill_protocol>"));
-  assert.equal(turn.systemPrompt.includes("<!-- larva-spec: blind-tester@"), false);
+  const sectionEvent = {
+    messageType: "user",
+    prompt: "[REQUIRES_SKILL: dse-closure] Verify CLI",
+    systemPrompt: "Plain base prompt",
+    systemPromptOptions: { sections: {} },
+  };
+  const turn = await handlers.get("before_agent_start")(sectionEvent, ctx);
+  // Must write into structured systemPromptOptions.sections and return undefined so Pi never sets forceSystemPrompt (which strips larva_persona).
+  assert.equal(turn, undefined);
+  assert.ok(sectionEvent.systemPromptOptions.sections.required_skills_protocol?.includes("<required_skill_protocol>"));
+  assert.equal(sectionEvent.systemPromptOptions.sections.required_skills_protocol?.includes("<!-- larva-spec: blind-tester@"), false);
   const blocked = await handlers.get("tool_call")({ toolName: "read", input: { path: "src/secret.ts" } }, ctx);
   assert.equal(blocked?.block, true);
   assert.match(blocked.reason, /blind-tester/);
+
+  // Once the skill is read and a subsequent non-tagged turn runs, the protocol section is cleared cleanly.
+  await handlers.get("tool_result")({ toolName: "read", input: { path: "skills/dse-closure/SKILL.md" }, isError: false });
+  const followUpEvent = {
+    messageType: "user",
+    prompt: "Proceed without tags",
+    systemPrompt: "Plain base prompt",
+    systemPromptOptions: { sections: { ...sectionEvent.systemPromptOptions.sections } },
+  };
+  assert.equal(await handlers.get("before_agent_start")(followUpEvent, ctx), undefined);
+  assert.equal("required_skills_protocol" in followUpEvent.systemPromptOptions.sections, false);
 });
 
 test("resolveLarvaActivePersonaId returns persona id for ready/reloading, null for activePersona:null/stopped, and undefined for initializing/no reply", () => {

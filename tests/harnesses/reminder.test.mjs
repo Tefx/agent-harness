@@ -553,3 +553,42 @@ test("replays extension-owned reminder_state receipts and expires abandoned relo
   assert.deepEqual(await pending(r2), []);
   r2.events.get("session_shutdown")({ reason: "quit" }, emptyCtx);
 });
+
+test("single-shot print/json mode fails closed on schedule_reminder and emits idempotent runtime notice while tui stays untouched", async () => {
+  for (const mode of ["print", "json"]) {
+    const singleCtx = { mode, hasUI: false, ui: { setStatus() {} } };
+    const rt = createRuntime({ ctx: singleCtx });
+    rt.events.get("session_start")({ reason: "startup" }, singleCtx);
+    await assert.rejects(
+      () => rt.tool.execute("call-ss", { delay_seconds: 60, message: "never-fires" }, undefined, undefined, singleCtx),
+      /single-shot print\/json mode/,
+    );
+    assert.deepEqual(await pending(rt), []);
+
+    const beforeStart = rt.events.get("before_agent_start");
+    // Structured Pi 1.11+ path: writes systemPromptOptions.sections.pi_runtime_mode and returns undefined (never sets forceSystemPrompt / never strips larva_persona).
+    const structuredEvent = { systemPrompt: "BASE_PROMPT", systemPromptOptions: { sections: {} } };
+    assert.equal(beforeStart(structuredEvent, singleCtx), undefined);
+    assert.match(structuredEvent.systemPromptOptions.sections.pi_runtime_mode, /pi-runtime-mode:single-shot/);
+    assert.match(structuredEvent.systemPromptOptions.sections.pi_runtime_mode, /larva_subagent_wait/);
+
+    // Legacy fallback path without systemPromptOptions remains idempotent.
+    const first = beforeStart({ systemPrompt: "BASE_PROMPT" }, singleCtx);
+    assert.ok(first && typeof first.systemPrompt === "string");
+    assert.match(first.systemPrompt, /pi-runtime-mode:single-shot/);
+    assert.match(first.systemPrompt, /larva_subagent_wait/);
+    assert.equal(beforeStart({ systemPrompt: first.systemPrompt }, singleCtx), undefined);
+    rt.events.get("session_shutdown")({ reason: "quit" }, singleCtx);
+  }
+
+  // Interactive TUI mode leaves systemPrompt completely untouched (cache-prefix stability), clears any stale section, and schedules normally.
+  const tuiCtx = { mode: "tui", hasUI: true, ui: { setStatus() {} } };
+  const tuiRt = createRuntime({ ctx: tuiCtx });
+  tuiRt.events.get("session_start")({ reason: "startup" }, tuiCtx);
+  const tuiEvent = { systemPrompt: "BASE_PROMPT", systemPromptOptions: { sections: { pi_runtime_mode: "stale" } } };
+  assert.equal(tuiRt.events.get("before_agent_start")(tuiEvent, tuiCtx), undefined);
+  assert.equal("pi_runtime_mode" in tuiEvent.systemPromptOptions.sections, false);
+  const res = await tuiRt.tool.execute("call-tui", { delay_seconds: 60, message: "ok-in-tui" }, undefined, undefined, tuiCtx);
+  assert.equal(res.details.id, "reminder-1");
+  tuiRt.events.get("session_shutdown")({ reason: "quit" }, tuiCtx);
+});

@@ -32,7 +32,7 @@ Pin the prior stable Git tag/commit or validated prototype reference (`baseline_
 
 ## 3. Surface-Granular DAG Decomposition
 
-- Partition core runtime/store substrates and interactive client/extension surfaces into **separate bounded steps** ($\le 4\text{–}6$ mutable production files per step).
+- Partition core runtime/store substrates and interactive client/extension surfaces into **separate bounded steps** aligned with `vectl-planner`'s cohesive working-set rules (rather than forcing artificial micro-splits inside a single cohesive substrate).
 - Route interactive Web/TUI/GUI/extension visual surfaces to `frontend-engineer` in dedicated step(s) separate from core protocol/supervisor mechanics; never bundle tools, commands, selectors, status indicators, and consoles into one monolithic step.
 - Cap iterative edge-case polishing on any single theoretical race via the Orchestrator's repair-depth circuit breaker so core user-facing surfaces are never starved.
 
