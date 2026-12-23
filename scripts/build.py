@@ -42,7 +42,7 @@ LEGACY_MANAGED = {
 TEMPLATE_VAR = re.compile(r"\$\{(HOME|OVERLAY_DIR|PI_DIR)\}")
 ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 NPM_PACKAGE = re.compile(r"npm:((?:@[A-Za-z0-9._-]+/)?[A-Za-z0-9][A-Za-z0-9._-]*)(?:@(.+))?")
-SEMVER = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:-[\w.-]+)?(?:\+[\w.-]+)?", re.ASCII)
+SEMVER = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([\w.-]+))?(?:\+[\w.-]+)?", re.ASCII)
 CHILD_RUNTIME = re.compile(r"child-([1-9][0-9]*)-.*")
 
 
@@ -536,6 +536,11 @@ def _require_directory_path(directory: Path) -> None:
         raise ValueError(f"Install directory must not be a symlink or regular file: {directory}")
 
 
+def _semver_key(match: re.Match[str]) -> tuple[int, int, int, int, str]:
+    major, minor, patch, pre = match.groups()
+    return (int(major), int(minor), int(patch), 0 if pre else 1, pre or "")
+
+
 def npm_package_needs_update(modules: Path, spec: str) -> bool:
     npm = NPM_PACKAGE.fullmatch(spec)
     if npm is None:
@@ -551,7 +556,7 @@ def npm_package_needs_update(modules: Path, spec: str) -> bool:
     except (FileNotFoundError, ValueError):
         return True
     installed = SEMVER.fullmatch(version) if isinstance(version, str) else None
-    return installed is None or tuple(map(int, installed.groups())) < tuple(map(int, minimum.groups()))
+    return installed is None or _semver_key(installed) < _semver_key(minimum)
 
 
 def prune_dead_child_runtimes(runtime: Path) -> None:

@@ -587,7 +587,7 @@ function registerMainRole(pi: ExtensionAPI): void {
     const branchEntries = ctx.sessionManager.getBranch();
     const snapshot = buildParentContextSnapshot({
       cwd: ctx.cwd,
-      mainSessionFile: ctx.sessionManager.getSessionFile(),
+      mainSessionFile: persona === "blind-tester" ? undefined : ctx.sessionManager.getSessionFile(),
       branchEntries,
       extraContext: opts.context,
     });
@@ -931,7 +931,16 @@ function resolveEffectiveSidePersona(pi: ExtensionAPI): string {
           }
         },
       });
-      const candidate = reply.state?.activePersona ?? reply.state?.personaId ?? reply.state?.active_persona;
+      const rawActive = reply.state?.activePersona;
+      const activeObjId =
+        rawActive && typeof rawActive === "object" && "id" in rawActive
+          ? (rawActive as { id?: unknown }).id
+          : undefined;
+      const candidate =
+        (typeof activeObjId === "string" ? activeObjId : undefined) ??
+        (typeof rawActive === "string" ? rawActive : undefined) ??
+        reply.state?.personaId ??
+        reply.state?.active_persona;
       if (typeof candidate === "string" && candidate.trim()) {
         activePersona = candidate.trim();
       }

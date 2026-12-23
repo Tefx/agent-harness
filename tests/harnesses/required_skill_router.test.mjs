@@ -13,6 +13,7 @@ const {
   extractRequiredSkills,
   isAllowedBlindTesterPath,
   resolveLarvaActivePersonaId,
+  shouldBlockUntilRequiredSkillsLoaded,
 } = await createJiti(import.meta.url).import(
   fileURLToPath(new URL("../../pi/extensions/required-skill-router/index.ts", import.meta.url)),
 );
@@ -433,4 +434,22 @@ test("extractRequiredSkills handles uppercase required_skills and blind-tester e
   assert.equal(isAllowedBlindTesterPath("/tmp/probe.py", "read"), true);
   assert.equal(isAllowedBlindTesterPath("/abs/worktree/tests", "search"), true);
   assert.equal(isAllowedBlindTesterPath("/abs/worktree/specs/helper.ts", "read"), true);
+
+  // Codemode tools.bash mutation gate: read-only literal allowed, mutating or dynamic blocked until required skill loaded
+  assert.equal(
+    shouldBlockUntilRequiredSkillsLoaded("codemode", { code: 'await tools.bash({ command: "git status" })' }, ["dse-closure"], []).block,
+    false,
+  );
+  assert.equal(
+    shouldBlockUntilRequiredSkillsLoaded("codemode", { code: 'await tools.bash({ command: "rm -rf /tmp/foo" })' }, ["dse-closure"], []).block,
+    true,
+  );
+  assert.equal(
+    shouldBlockUntilRequiredSkillsLoaded("codemode", { code: "const cmd = x; await tools.bash({ command: cmd })" }, ["dse-closure"], []).block,
+    true,
+  );
+  assert.equal(
+    shouldBlockUntilRequiredSkillsLoaded("codemode", { code: 'await tools.bash({ command: "rm -rf /tmp/foo" })' }, ["dse-closure"], ["dse-closure"]).block,
+    false,
+  );
 });

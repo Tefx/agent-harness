@@ -771,3 +771,76 @@ test("btw rejects incomplete --persona= values and skips unfinished toolUse/leng
   ];
   assert.equal(protocol.extractLastAssistantText(entries), "Completed answer");
 });
+
+test("btw preserves mainSessionFile for normal personas and omits it for blind-tester", async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), "btw-blind-"));
+  const larvaDist = join(agentDir, "npm", "node_modules", "pi-larva", "dist");
+  mkdirSync(larvaDist, { recursive: true });
+  writeFileSync(join(larvaDist, "pi-extension.js"), "export default function(){}\n");
+  try {
+    await withEnv(
+      {
+        PI_CODING_AGENT_DIR: agentDir,
+        LARVA_PI_LAUNCHED: undefined,
+        REX_BLOCK: "block:test-blind-parent",
+        PI_BTW_PARENT_SOCK: undefined,
+        PI_BTW_ATTACHMENT_ID: undefined,
+        PI_BTW_SIDE_ID: undefined,
+      },
+      async () => {
+        const parent = createHarnessHost({ sessionFile: "/tmp/secret-parent-session.jsonl" });
+        btwExtension(parent.api);
+        await parent.emit("session_start", { reason: "startup" });
+
+        const btwOpen = parent.tools.get("btw_open");
+        const openRes = await btwOpen.execute("call-blind", { persona: "blind-tester", prompt: "Check CLI" }, undefined, undefined, parent.ctx);
+        assert.equal(openRes.details.ok, true);
+        const sideEnv = extractEnvFromRexArgs(parent.execCalls[0].args);
+        assert.ok(sideEnv.PI_BTW_PARENT_SOCK && sideEnv.PI_BTW_SIDE_ID && sideEnv.PI_BTW_ATTACHMENT_ID);
+
+        const side = createHarnessHost({
+          sessionId: "sess-side-blind",
+          sessionFile: undefined,
+          cwd: "/tmp/workspace-blind",
+          flags: { "larva-persona": "general" },
+        });
+        // Real pi-larva runtime-state payload shape: activePersona is { id, specDigest }
+        side.api.events = {
+          emit(channel, payload) {
+            if (channel === "larva:get-runtime-state:v1" && typeof payload?.reply === "function") {
+              payload.reply({
+                schemaVersion: 1,
+                readiness: "ready",
+                activePersona: { id: "blind-tester", specDigest: "sha256:deadbeef" },
+              });
+            }
+          },
+        };
+        await withEnv(
+          {
+            REX_BLOCK: "block:side-blind",
+            PI_BTW_PARENT_SOCK: sideEnv.PI_BTW_PARENT_SOCK,
+            PI_BTW_ATTACHMENT_ID: sideEnv.PI_BTW_ATTACHMENT_ID,
+            PI_BTW_SIDE_ID: sideEnv.PI_BTW_SIDE_ID,
+          },
+          async () => {
+            btwExtension(side.api);
+            await side.emit("session_start", { reason: "startup" });
+            await waitFor(() => side.sentUserMessages.length === 1);
+            const listRes = await parent.tools.get("btw_list").execute("list-blind", {}, undefined, undefined, parent.ctx);
+            assert.equal(listRes.details.sides[0].persona, "blind-tester");
+            const promptEvent = { systemPromptOptions: { sections: {} } };
+            await side.emit("before_agent_start", promptEvent);
+            const injected = promptEvent.systemPromptOptions.sections["btw_parent_context"];
+            assert.ok(injected, "side should receive parent context section");
+            assert.doesNotMatch(injected, /secret-parent-session\.jsonl/);
+            await side.emit("session_shutdown", { reason: "quit" });
+          },
+        );
+        await parent.emit("session_shutdown", { reason: "quit" });
+      },
+    );
+  } finally {
+    rmSync(agentDir, { recursive: true, force: true });
+  }
+});

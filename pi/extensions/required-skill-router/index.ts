@@ -13,6 +13,8 @@ const ITEM_RE = /[a-z0-9][a-z0-9-]{0,63}/gi;
 const SAFE_REDIRECT_RE = /(?:^|\s)(?:\d*|&)?>>?\s*(?:\/dev\/null\b|&\d+)/g;
 const MUTATING_BASH_RE = /(^|[;&|]\s*)(rm\s|mv\s|cp\s|touch\s|mkdir\s|rmdir\s|chmod\s|chown\s|install\s|tee\s|python3?\s+-c\s|node\s+-e\s|npm\s+(install|i)\b|pnpm\s+(install|add)\b|yarn\s+add\b)|\s(>|>>|2>|&>)\s*\S/;
 const MUTATING_CODEMODE_RE = /\btools\.(?:edit|write)\s*\(/;
+const CODEMODE_BASH_CALL_RE = /\btools\.bash\s*\(/g;
+const CODEMODE_BASH_LITERAL_CMD_RE = /\btools\.bash\s*\(\s*\{[^}]*\bcommand\s*:\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|`([^`\\]*(?:\\.[^`\\]*)*)`)/g;
 const BLIND_TESTER_SPEC_RE = /<!--\s*larva-spec:\s*blind-tester@/i;
 const LARVA_RESOLVE_SYSTEM_PROMPT_EVENT = "larva:resolve-system-prompt:v1";
 const LARVA_GET_RUNTIME_STATE_EVENT = "larva:get-runtime-state:v1";
@@ -379,6 +381,19 @@ export function isMutatingBashCommand(command: string): boolean {
   return MUTATING_BASH_RE.test(stripped);
 }
 
+export function isMutatingCodemodeCode(code: string): boolean {
+  const src = String(code || "");
+  if (MUTATING_CODEMODE_RE.test(src)) return true;
+  const totalBashCalls = [...src.matchAll(CODEMODE_BASH_CALL_RE)].length;
+  if (totalBashCalls === 0) return false;
+  const literalMatches = [...src.matchAll(CODEMODE_BASH_LITERAL_CMD_RE)];
+  if (literalMatches.length < totalBashCalls) {
+    // Non-literal or dynamically constructed bash command cannot be proven read-only.
+    return true;
+  }
+  return literalMatches.some((m) => isMutatingBashCommand(m[1] ?? m[2] ?? m[3] ?? ""));
+}
+
 function isBlockedTool(toolName: string, input: unknown, missingSkills: string[]) {
   if (toolName === "edit" || toolName === "write") return true;
   if (toolName === "bash") {
@@ -387,7 +402,7 @@ function isBlockedTool(toolName: string, input: unknown, missingSkills: string[]
   }
   if (toolName === "codemode") {
     const code = String((input as { code?: unknown })?.code || "");
-    if (!MUTATING_CODEMODE_RE.test(code)) return false;
+    if (!isMutatingCodemodeCode(code)) return false;
     const loadedInSameScript = new Set(extractSkillsLoadedFromToolCall("codemode", input, missingSkills));
     return missingSkills.some((skill) => !loadedInSameScript.has(skill));
   }
