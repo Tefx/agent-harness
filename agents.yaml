@@ -1,0 +1,96 @@
+# Agent model & variant assignments (21 minimal-complete active personas)
+# References semantic slots from models.yaml, or full provider/model IDs.
+# Omitted agents use `default` from models.yaml and `default` variant.
+# Optional `variant` selects `agents/<id>.<variant>.md` (`default` -> `agents/<id>.md`).
+# Optional top-level and per-agent `thinking` feeds Pi/Larva thinking policy (`off|minimal|low|medium|high|xhigh|max`).
+# Owned by agent-harness — deployed by install.sh
+
+thinking: medium
+
+agents:
+  # ── 1. General & Meta-System (2) ──
+  general:
+    model: fast
+    thinking: high
+  forgemaster:
+    model: lead
+    variant: evidence-driven
+    thinking: high
+
+  # ── 2. Architecture, Science & Design (3) ──
+  software-architect:
+    model: architect
+    variant: contract-boundary
+    thinking: high
+  archimedes:
+    model: frontier
+    thinking: high
+  uiux-designer:
+    model: architect
+    thinking: high
+
+  # ── 3. Vectl Control (2) ──
+  vectl-planner:
+    model: auditor_graph
+    variant: dse-dag
+    thinking: high
+  vectl-orchestrator:
+    model: fast
+    variant: causal-supervision
+    thinking: high
+
+  # ── 4. Implementation & Operations (7) ──
+  executor:
+    model: fast
+    thinking: high
+  software-engineer:
+    model: coder
+    thinking: medium
+  frontend-engineer:
+    model: coder
+    thinking: medium
+  devops-engineer:
+    model: coder
+    thinking: high
+  embedded-firmware-engineer:
+    model: frontier
+    variant: hardware-bounded
+    thinking: high
+  senior-engineer:
+    model: frontier
+    variant: cross-stack-invariant
+    thinking: high
+  principal-engineer:
+    model: frontier
+    variant: escalation
+    thinking: max
+
+  # ── 5. Orthogonal Verification & Gate (7) ──
+  pathway-auditor:
+    model: auditor_deep
+    variant: vertical-dse
+    thinking: high
+  structural-auditor:
+    model: auditor_graph
+    variant: horizontal-matrix
+    thinking: high
+  doc-reviewer:
+    model: coder
+    variant: contract-parity
+    thinking: high
+  uiux-auditor:
+    model: auditor_deep
+    variant: surface-state
+    thinking: high
+  integration-verifier:
+    model: coder
+    variant: runtime-evidence
+    thinking: high
+  blind-tester:
+    model: coder
+    variant: public-interface
+    thinking: high
+  gate-reviewer:
+    model: auditor_deep
+    variant: caller-bound
+    thinking: high

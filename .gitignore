@@ -1,0 +1,9 @@
+/private/
+/.build/
+/.env
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.venv/
+*.pyc
+.DS_Store

@@ -1,0 +1,97 @@
+{
+  "cacheWarming": "streaming",
+  "compaction": {
+    "enabled": true,
+    "modelOverrides": {
+      "google-vertex/gemini-4-carbon": {
+        "reserveTokens": 680000
+      },
+      "google-vertex/gemini-4-hydrogen": {
+        "reserveTokens": 680000
+      },
+      "google-vertex/gemini-4-neon": {
+        "reserveTokens": 680000
+      },
+      "google-vertex/gemini-helium": {
+        "reserveTokens": 680000
+      },
+      "openai/gpt-6.1-sol": {
+        "reserveTokens": 32000
+      },
+      "openai/gpt-6.2-astra": {
+        "reserveTokens": 144000
+      },
+      "openai/gpt-6.2-sol": {
+        "reserveTokens": 144000
+      },
+      "openai/gpt-6.3-astra": {
+        "reserveTokens": 144000
+      },
+      "openrouter/google/gemini-4-carbon": {
+        "reserveTokens": 680000
+      },
+      "openrouter/google/gemini-4-hydrogen": {
+        "reserveTokens": 680000
+      },
+      "openrouter/google/gemini-4-neon": {
+        "reserveTokens": 680000
+      },
+      "openrouter/google/gemini-helium": {
+        "reserveTokens": 680000
+      },
+      "openrouter/openai/gpt-6.1-sol": {
+        "reserveTokens": 680000
+      },
+      "openrouter/openai/gpt-6.2-astra": {
+        "reserveTokens": 680000
+      },
+      "openrouter/openai/gpt-6.2-sol": {
+        "reserveTokens": 680000
+      },
+      "openrouter/openai/gpt-6.3-astra": {
+        "reserveTokens": 680000
+      },
+      "openrouter/x-ai/grok-4.7": {
+        "reserveTokens": 310000
+      }
+    }
+  },
+  "defaultThinkingLevel": "medium",
+  "defaultTools": [
+    "+grep",
+    "+find",
+    "+ls",
+    "+codemode",
+    "+tool_search"
+  ],
+  "enableInstallTelemetry": false,
+  "httpIdleTimeoutMs": 1200000,
+  "nunc": {
+    "memoryTools": true,
+    "model": "openrouter/openai/gpt-6.1-terra:medium",
+    "models": [
+      "openrouter/openai/gpt-6.1-terra:medium",
+      "openai/gpt-6.1-terra:medium",
+      "google-vertex/gemini-helium:low",
+      "openai/gpt-6.2-sol:low",
+      "session:low"
+    ]
+  },
+  "packages": [
+    "npm:pi-larva@^0.12.0",
+    "npm:pi-nunc@^0.7.0"
+  ],
+  "retry": {
+    "baseDelayMs": 2000,
+    "enabled": true,
+    "maxRetries": 3,
+    "provider": {
+      "maxRetries": 0,
+      "maxRetryDelayMs": 60000,
+      "timeoutMs": 3600000
+    }
+  },
+  "steeringMode": "one-at-a-time",
+  "transport": "auto",
+  "websocketConnectTimeoutMs": 300000
+}

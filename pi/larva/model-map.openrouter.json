@@ -1,0 +1,20 @@
+{
+  "models": {},
+  "prefix_rules": [
+    {
+      "from_prefix": "openrouter/",
+      "to_provider": "openrouter",
+      "to_model_id_prefix": ""
+    },
+    {
+      "from_prefix": "google-vertex/",
+      "to_provider": "openrouter",
+      "to_model_id_prefix": "google/"
+    },
+    {
+      "from_prefix": "openai/",
+      "to_provider": "openrouter",
+      "to_model_id_prefix": "openai/"
+    }
+  ]
+}

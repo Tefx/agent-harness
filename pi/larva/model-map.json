@@ -1,0 +1,23 @@
+{
+  "models": {
+    "openai/gpt-6.2-sol": {
+      "provider": "openai",
+      "model_id": "gpt-6.2-sol"
+    },
+    "openai/gpt-6.2-astra": {
+      "provider": "openai",
+      "model_id": "gpt-6.2-astra"
+    },
+    "openai/gpt-6.3-astra": {
+      "provider": "openai",
+      "model_id": "gpt-6.3-astra"
+    }
+  },
+  "prefix_rules": [
+    {
+      "from_prefix": "openrouter/",
+      "to_provider": "openrouter",
+      "to_model_id_prefix": ""
+    }
+  ]
+}
