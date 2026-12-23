@@ -2,7 +2,6 @@
 description: Senior cross-stack and deep-domain engineering specialist for coupled
   mathematical/scientific/AD invariants, Rust/C++ memory & ownership safety, multi-actor
   async/concurrency protocols, and cross-boundary recovery correctness.
-scope: all
 variant: cross-stack-invariant
 can_spawn: true
 tools:

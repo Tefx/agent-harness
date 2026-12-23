@@ -234,6 +234,15 @@ def test_bounded_entropy_prompt_caps_and_dse_conservation_contracts() -> None:
         for referenced_skill in re.findall(r"~/.pi/agent/skills/([a-z0-9-]+)/SKILL\.md", text):
             assert referenced_skill in skill_paths, (prompt_path, referenced_skill)
 
+    for agent_path in sorted((ROOT / "agents").glob("*.md")):
+        agent_text = agent_path.read_text()
+        fm = yaml.safe_load(agent_text.split("---\n", 2)[1])
+        assert "scope" not in fm, f"{agent_path.name} carries dead frontmatter key 'scope'"
+        bare_relative_skills = re.findall(r"(?<![/~A-Za-z0-9_.-])skills/([a-z0-9-]+)/SKILL\.md", agent_text)
+        assert not bare_relative_skills, f"{agent_path.name} uses repo-relative skill path(s): {bare_relative_skills}"
+        for referenced_skill in re.findall(r"~/.pi/agent/skills/([a-z0-9-]+)/SKILL\.md", agent_text):
+            assert referenced_skill in skill_paths, (agent_path, referenced_skill)
+
     # Family-wide check across all global instructions, prompts, skills, and active personas:
     # retired idealized-oracle dogmas (`1-ULP`, `\forall x`) must not reappear in any active surface.
     active_agent_paths = [
@@ -331,33 +340,63 @@ PUBLIC_REDLINE = re.compile(
     )),
     re.IGNORECASE,
 )
-PUBLIC_PATHS = ("--", ".", ":(exclude,top)private")
+UNTRACKED_PUBLIC_PATHS = ("--", ".", ":(exclude,top)private")
 
 
 def _assert_no_public_leaks(root: Path) -> None:
     git = ["git", "--no-pager", "-C", str(root)]
     seen: set[bytes] = set()
-    for list_args in (
-        ("ls-files", "-z", *PUBLIC_PATHS),
-        ("ls-files", "-z", "--others", "--exclude-standard", *PUBLIC_PATHS),
-    ):
-        for name in subprocess.check_output([*git, *list_args]).split(b"\0"):
-            if not name or name in seen:
-                continue
-            seen.add(name)
-            assert not PUBLIC_REDLINE.search(name), "Public redline matched a public path name"
-            path = root / os.fsdecode(name)
-            if not path.exists() and not path.is_symlink():
-                continue
-            contents = os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes()
-            assert not PUBLIC_REDLINE.search(contents), f"Public redline matched public file: {os.fsdecode(name)}"
 
-    # Read every commit message, including commits without public path changes.
+    # Tracked paths must never include private/ overlay files, and both working-tree
+    # bytes and staged index blobs must be clean before commit.
+    tracked_entries = subprocess.check_output([*git, "ls-files", "-s", "-z"]).split(b"\0")
+    staged_oids: list[tuple[bytes, bytes]] = []
+    for entry in tracked_entries:
+        if not entry:
+            continue
+        meta, name = entry.split(b"\t", 1)
+        assert name != b"private" and not name.startswith(b"private/"), (
+            f"Tracked private overlay path in public repository: {os.fsdecode(name)}"
+        )
+        seen.add(name)
+        assert not PUBLIC_REDLINE.search(name), "Public redline matched a public path name"
+        parts = meta.split()
+        if len(parts) >= 2:
+            staged_oids.append((parts[1], name))
+        path = root / os.fsdecode(name)
+        if not path.exists() and not path.is_symlink():
+            continue
+        contents = os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes()
+        assert not PUBLIC_REDLINE.search(contents), f"Public redline matched public file: {os.fsdecode(name)}"
+
+    for oid, name in staged_oids:
+        blob = subprocess.check_output([*git, "cat-file", "-p", oid.decode("ascii")])
+        assert not PUBLIC_REDLINE.search(blob), f"Public redline matched staged index blob: {os.fsdecode(name)}"
+
+    # Scan untracked non-ignored files, ignoring only a local untracked private/ overlay.
+    for name in subprocess.check_output(
+        [*git, "ls-files", "-z", "--others", "--exclude-standard", *UNTRACKED_PUBLIC_PATHS]
+    ).split(b"\0"):
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        assert not PUBLIC_REDLINE.search(name), "Public redline matched a public path name"
+        path = root / os.fsdecode(name)
+        if not path.exists() and not path.is_symlink():
+            continue
+        contents = os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes()
+        assert not PUBLIC_REDLINE.search(contents), f"Public redline matched public file: {os.fsdecode(name)}"
+
+    # Reject any historical commit that ever tracked private/ in the public repo.
+    private_history = subprocess.check_output([*git, "log", "--all", "--name-only", "--format=", "--", "private"])
+    assert not private_history.strip(), "Public repository Git history contains tracked private/ overlay paths"
+
+    # Read every commit message and every diff across all refs.
     # Force text diffs so binary classification cannot hide literal byte matches.
     for args in (
         ("log", "--all", "--format=fuller", "--no-notes"),
         ("log", "-p", "--all", "--full-history", "-m", "--format=", "--no-ext-diff",
-         "--no-textconv", "--no-renames", "--text", *PUBLIC_PATHS),
+         "--no-textconv", "--no-renames", "--text"),
     ):
         with subprocess.Popen([*git, *args], stdout=subprocess.PIPE) as process:
             assert process.stdout is not None
@@ -370,15 +409,25 @@ def test_public_core_zero_personal_or_host_leakage() -> None:
     _assert_no_public_leaks(ROOT)
 
 
-@pytest.mark.parametrize("surface", ["working tree", "untracked file", "removed content", "commit message"])
+@pytest.mark.parametrize(
+    "surface",
+    ["working tree", "staged index", "untracked file", "tracked private", "removed content", "commit message"],
+)
 def test_public_redline_rejects_each_surface_and_ignores_private_files(tmp_path, surface) -> None:
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("GIT_")
+    }
+
     def git(*args: str) -> None:
         subprocess.run(["git", "-c", "user.name=Example", "-c", "user.email=ci@example.com",
                         "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={tmp_path / 'no-hooks'}", *args],
-                       cwd=tmp_path, check=True, capture_output=True)
+                       cwd=tmp_path, env=clean_env, check=True, capture_output=True)
 
     git("init", "-q")
     marker = b"/" + b"uSeRs/"
+    (tmp_path / ".gitignore").write_text("private/\n")
     public = tmp_path / "tracked.txt"
     private = tmp_path / "private"
     private.mkdir()
@@ -392,6 +441,13 @@ def test_public_redline_rejects_each_surface_and_ignores_private_files(tmp_path,
         git("commit", "-qm", marker.decode(), "--allow-empty")
     elif surface == "untracked file":
         (tmp_path / "untracked.txt").write_bytes(b"\0" + marker)
+    elif surface == "staged index":
+        public.write_bytes(b"\0" + marker)
+        git("add", public.name)
+        public.write_text("portable\n")
+    elif surface == "tracked private":
+        (private / "forced.txt").write_bytes(marker)
+        git("add", "-f", "private/forced.txt")
     else:
         # Include a NUL so Git would normally classify the file as binary.
         public.write_bytes(b"\0" + marker)
@@ -400,6 +456,13 @@ def test_public_redline_rejects_each_surface_and_ignores_private_files(tmp_path,
             git("commit", "-qm", "Intermediate change")
             git("rm", public.name)
             git("commit", "-qm", "Remove intermediate file")
-    expected_match = "public file" if surface in ("working tree", "untracked file") else "Git history"
+    expected_match = {
+        "working tree": "public file",
+        "untracked file": "public file",
+        "staged index": "staged index blob",
+        "tracked private": "Tracked private overlay path",
+        "removed content": "Git history",
+        "commit message": "Git history",
+    }[surface]
     with pytest.raises(AssertionError, match=expected_match):
         _assert_no_public_leaks(tmp_path)

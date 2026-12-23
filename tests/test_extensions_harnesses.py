@@ -4,6 +4,7 @@ import pytest
 
 
 @pytest.mark.parametrize("harness", [
+    "btw.test.mjs",
     "provider_resilience.test.mjs",
     "reminder.test.mjs",
     "required_skill_router.test.mjs",

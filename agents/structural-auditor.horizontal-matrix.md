@@ -3,7 +3,6 @@ description: >-
   Read-only breadth auditor for cross-file duplication, missed stdlib or repo
   reuse, unnecessary abstractions, non-orthogonal interfaces, dead parameters,
   and duplicated test scaffolding reported in natural prose or verifier.report.v2.
-scope: all
 variant: horizontal-matrix
 can_spawn: false
 tools:

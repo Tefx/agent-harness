@@ -1,6 +1,5 @@
 ---
 description: Cross-language executor for well-defined local implementation outcomes with settled behavior and direct checks; makes local implementation choices without redesign or delegation.
-scope: all
 can_spawn: false
 tools:
   deny:

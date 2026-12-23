@@ -74,6 +74,12 @@ uv sync --locked --group dev
 
 > **Adapting models to your providers**: Default [`models.yaml`](models.yaml) routes semantic slots across Google Vertex, OpenAI, and OpenRouter, and [`pi/profile/settings.base.json`](pi/profile/settings.base.json) defaults `nunc.model` to `openrouter/openai/gpt-6.1-terra:medium`. Before or after running `./install.sh`, edit `models.yaml` (for example, uncommenting the single-key OpenRouter block or mapping slots to your configured Pi providers) and `nunc.model` / `nunc.models`, then re-run `./install.sh`.
 
+> **Optional LaTeX image rendering**: The bundled `latex-render` extension renders Unicode math out of the box with zero extra packages. To enable inline/block Kitty or iTerm2 image rendering in `/latex hybrid` or `/latex image` mode, install the optional Node dependencies once (or set `PI_LATEX_RENDER_DEPS_DIR` to an existing directory containing them) and run `/reload`:
+> ```bash
+> mkdir -p ~/.pi/agent/cache/latex-render-deps && cd ~/.pi/agent/cache/latex-render-deps
+> npm init -y >/dev/null && npm install --no-audit --no-fund mathjax-full@^3.2.2 @resvg/resvg-js@^2.6.2
+> ```
+
 Verify offline invariants (and optional live-host deployment parity after `./install.sh`):
 
 ```bash
@@ -126,7 +132,7 @@ Installed extensions (`pi/extensions/`), `pi-larva@^0.12.0`, `pi-nunc@^0.7.0`, a
 | `/nunc [details \| model <spec\|default> \| compact-for <provider/id> \| flush [note]]` | `pi-nunc` | Inspect working-memory slots/budget (`F7`), change the maintenance model, compact context for a smaller target window without switching the main model, or flush a finished topic. |
 | `/reminders` | `reminder.ts` | Open the TUI overlay to inspect or cancel pending `reminder-N` timers (use `list_reminders` / `cancel_reminder` tools outside TUI mode). |
 | `/btw [--persona <id>] [prompt]` · `/btw pull` | `btw/` | Open an ephemeral Rex split-pane side chat over Unix domain sockets with `Nunc` branch-memory projection (requires Rex; `/push [--wake]` sends findings back from the side pane). |
-| `/latex [status \| hybrid \| image \| text \| off \| clear]` | `latex-render/` | Render inline and block LaTeX formulas in terminal Markdown (text fallback built in; image mode uses optional `mathjax-full` + `@resvg/resvg-js` installed under `~/.pi/agent/cache/latex-render-deps` or `~/.pi/agent/npm`). |
+| `/latex [status \| hybrid \| image \| text \| off \| clear]` | `latex-render/` | Render inline and block LaTeX formulas in terminal Markdown (Unicode text fallback built in; optional Kitty/iTerm2 image mode uses `mathjax-full` + `@resvg/resvg-js` from `PI_LATEX_RENDER_DEPS_DIR`, `~/.pi/agent/cache/latex-render-deps`, or `~/.pi/agent/npm`). |
 | `/sticky-reader [on \| off \| toggle \| copy \| ...]` | `sticky-reader/` | Pin a scrollable read-only overlay of the latest assistant reply (`Ctrl+Alt+R/K/J/B/F/T/G/C`). |
 | `/skill-router-status` | `required-skill-router` | Report discovered skill commands (alias: `/required-skill-router-status`). |
 | `/reload` · `/mcp` · `/trust` · `/tree` · `/compact` | Pi Core | Hot-reload instructions/personas/prompts/extensions in place, manage MCP servers and exposure, persist project trust, navigate/rewind session branches, or trigger manual compaction. |

@@ -739,6 +739,14 @@ export default function latexRenderExtension(pi: ExtensionAPI): void {
 
       if (action === "hybrid" || action === "image" || action === "text" || action === "off") {
         controller.mode = action;
+        if ((action === "hybrid" || action === "image") && !isImageEngineAvailable()) {
+          const reason = getImageEngineError() ?? "optional mathjax-full / @resvg/resvg-js not installed";
+          ctx.ui.notify(
+            `LaTeX rendering mode set to: ${action} (image engine unavailable: ${reason}; falling back to text rendering)`,
+            "warning",
+          );
+          return;
+        }
         ctx.ui.notify(`LaTeX rendering mode set to: ${action}`, "info");
         return;
       }

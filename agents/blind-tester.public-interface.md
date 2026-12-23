@@ -2,7 +2,6 @@
 description: Black-box specification verifier and Clean-Room TDD test author that
   validates public interfaces, CLIs, APIs, and schemas without reading internal src/
   implementation logic.
-scope: all
 can_spawn: false
 tools:
   deny:

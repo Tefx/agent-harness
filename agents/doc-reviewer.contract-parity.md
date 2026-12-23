@@ -2,7 +2,6 @@
 description: Read-only specification readiness, requirement-delta, and documentation-parity
   reviewer for pre-planning spec completeness, code-to-doc accuracy, and bilingual
   fidelity.
-scope: all
 can_spawn: false
 tools:
   deny:

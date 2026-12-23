@@ -2,7 +2,6 @@
 description: First-principles scientific, mathematical, algorithmic, and AI/ML specialist
   for physical modeling, numerical methods, optimization, distributed protocols, data-center
   physics, and machine-learning/LLM systems.
-scope: all
 can_spawn: true
 tools:
   deny:

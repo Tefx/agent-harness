@@ -3,7 +3,6 @@ description: >-
   Read-only depth auditor that traces caller-bound execution pathways, spec-to-code
   conformance, wiring completeness, cross-branch invariants, vacuous test oracles,
   and deletion consumer safety reported in natural prose or verifier.report.v2.
-scope: all
 variant: vertical-dse
 can_spawn: false
 tools:

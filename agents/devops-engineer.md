@@ -2,7 +2,6 @@
 description: Executes authorized release delivery, CI/CD, host/daemon/network operations,
   and live persistent database migrations from tracked artifacts with exact target
   binding, backup/readback, rollback, and effect reconciliation.
-scope: all
 can_spawn: true
 tools:
   deny:

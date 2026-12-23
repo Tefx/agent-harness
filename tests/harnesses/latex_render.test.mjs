@@ -221,8 +221,61 @@ test("renders <br> and <br/> tags inside Markdown table cells as multi-line brea
   }
 });
 
-test("renders display math as Kitty images in hybrid mode and inline virtual images in image mode", async () => {
-  assert.ok(isImageEngineAvailable(), "Install the overlay's MathJax and Resvg dependencies before running this harness");
+test("reports fallback warning and renders Unicode text when optional image dependencies are absent", async (t) => {
+  if (process.env.PI_LATEX_RENDER_EXPECT_NO_IMAGE_ENGINE !== "1") {
+    t.skip("Missing-dependency lane runs under PI_LATEX_RENDER_EXPECT_NO_IMAGE_ENGINE=1");
+    return;
+  }
+  assert.equal(isImageEngineAvailable(), false, "Expected image engine to be unavailable in isolated missing-deps lane");
+
+  const prevTerm = process.env.TERM_PROGRAM;
+  process.env.TERM_PROGRAM = "rex";
+  setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+  const ext = setupExtension();
+
+  try {
+    await ext.commands.get("latex").handler("image", ext.ctx);
+    const notice = ext.notifications.at(-1);
+    assert.ok(notice, "Expected notification from /latex image");
+    assert.equal(notice.level, "warning");
+    assert.match(notice.msg, /falling back to text rendering/i);
+
+    const message = {
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Inline $\\alpha + \\beta$ and display:\n\n$$\\mathcal{L}(\\theta) = x^2$$" }],
+    };
+    const comp = new AssistantMessageComponent(
+      message,
+      false,
+      getMarkdownTheme(),
+      "Thinking...",
+      1,
+      ext.transformers,
+    );
+    const rendered = comp.render(80).join("\n");
+    assert.doesNotMatch(rendered, /\x1b_G/);
+    assert.match(stripTerminalSequences(rendered), /α \+ β/);
+    assert.match(stripTerminalSequences(rendered), /ℒ\(θ\)/);
+  } finally {
+    if (prevTerm === undefined) delete process.env.TERM_PROGRAM;
+    else process.env.TERM_PROGRAM = prevTerm;
+    ext.events.get("session_shutdown")?.({ reason: "test" });
+  }
+});
+
+test("renders display math as Kitty images in hybrid mode and inline virtual images in image mode", async (t) => {
+  if (process.env.PI_LATEX_RENDER_EXPECT_NO_IMAGE_ENGINE === "1") {
+    t.skip("Image rendering test skipped in missing-dependency fallback lane");
+    return;
+  }
+  if (!isImageEngineAvailable()) {
+    if (process.env.PI_LATEX_RENDER_REQUIRE_IMAGE_ENGINE === "1") {
+      assert.fail("Expected MathJax and Resvg image dependencies to be loadable when PI_LATEX_RENDER_REQUIRE_IMAGE_ENGINE=1");
+    }
+    t.skip("Optional mathjax-full / @resvg/resvg-js dependencies are not installed");
+    return;
+  }
 
   const prevTerm = process.env.TERM_PROGRAM;
   process.env.TERM_PROGRAM = "rex";
@@ -332,7 +385,8 @@ test("renders display math as Kitty images in hybrid mode and inline virtual ima
     const offLines = sameComp.render(100).join("\n");
     assert.doesNotMatch(offLines, /\x1b_G/);
   } finally {
-    process.env.TERM_PROGRAM = prevTerm;
+    if (prevTerm === undefined) delete process.env.TERM_PROGRAM;
+    else process.env.TERM_PROGRAM = prevTerm;
     ext.events.get("session_shutdown")?.({ reason: "test" });
   }
 });
