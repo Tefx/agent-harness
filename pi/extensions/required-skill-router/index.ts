@@ -546,15 +546,31 @@ export default function requiredSkillRouter(pi: ExtensionAPI) {
       recoverLoadedSkillsFromSession(ctx, missingBeforeRecovery, loadedRequiredSkills);
     }
 
+const REQUIRED_SKILLS_SECTION_ID = "required_skills_protocol";
+
     const effectiveSkills: SkillTag[] = [...activeRequiredSkills].map((name) => {
       const explicit = requiredSkills.find((s) => s.name === name);
       return explicit ?? { name, source: "requires-skill-tag" };
     });
 
-    if (effectiveSkills.length === 0) return;
+    const promptOptions = (
+      event as { systemPromptOptions?: { sections?: Record<string, string> } }
+    ).systemPromptOptions;
+
+    if (effectiveSkills.length === 0) {
+      if (promptOptions?.sections) delete promptOptions.sections[REQUIRED_SKILLS_SECTION_ID];
+      return;
+    }
+
+    const protocol = requiredSkillProtocol(effectiveSkills, loadedRequiredSkills);
+    if (promptOptions) {
+      promptOptions.sections ??= {};
+      promptOptions.sections[REQUIRED_SKILLS_SECTION_ID] = protocol;
+      return;
+    }
 
     return {
-      systemPrompt: `${event.systemPrompt}\n\n${requiredSkillProtocol(effectiveSkills, loadedRequiredSkills)}`,
+      systemPrompt: `${event.systemPrompt}\n\n${protocol}`,
     };
   });
 
