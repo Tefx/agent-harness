@@ -709,4 +709,12 @@ def test_project_harness_gap_objects_validate_cleanly_in_findings_and_warnings()
     _, ref_errs = module.validate_report(mutable_rep, "gate", mutable_bind)
     assert any("immutable hex commit OID" in e for e in ref_errs)
 
+    # Schema-only validation must also reject mutable git: refs on both gate and verifier reports.
+    _, g_schema_errs = module.validate_report(mutable_rep, "gate", None)
+    assert any("immutable hex commit OID" in e for e in g_schema_errs)
+    mutable_v = verifier_report()
+    mutable_v["target_ref"] = "git:HEAD"
+    _, v_schema_errs = module.validate_report(mutable_v, "verifier", None)
+    assert any("immutable hex commit OID" in e for e in v_schema_errs)
+
 

@@ -460,11 +460,12 @@ test("preserves literal marker text, indented code blocks, providecommand semant
     assert.match(plain, /indented code: \$\\mathcal\{L\}\(\\theta\)\$ stays verbatim/);
 
     // Own-key macro lookup (\constructor), single-pass token boundaries (\dd{x}, #2 inside #1),
-    // alphabet commands (\mathbb{R\setminus Q}), and Markdown link URL preservation.
+    // escaped \#1 inside macro body, alphabet commands (\mathbb{R\setminus Q}), and titled Markdown link URL preservation.
     const edgeMd = [
       "\\newcommand{\\dd}[1]{\\partial#1}",
       "\\newcommand{\\pair}[2]{#1+#2}",
-      "Safe $\\constructor$, derivative $\\dd{x}$, pair $\\pair{\\text{\\#2}}{y}$, set $\\mathbb{R\\setminus Q}$, and [doc](https://example.com/$x$/$$y$$).",
+      "\\newcommand{\\lit}[1]{\\text{\\#1}+#1}",
+      "Safe $\\constructor$, derivative $\\dd{x}$, pair $\\pair{\\text{\\#2}}{y}$, lit $\\lit{z}$, set $\\mathbb{R\\setminus Q}$, [doc](https://example.com/$x$/$$y$$), and [titled](https://example.com/$a$ \"desc\").",
     ].join("\n");
     const edgeComp = new AssistantMessageComponent(
       { role: "assistant", stopReason: "stop", content: [{ type: "text", text: edgeMd }] },
@@ -474,13 +475,15 @@ test("preserves literal marker text, indented code blocks, providecommand semant
       1,
       ext.transformers,
     );
-    const edgeRaw = edgeComp.render(120).join("\n");
+    const edgeRaw = edgeComp.render(140).join("\n");
     const edgePlain = stripTerminalSequences(edgeRaw);
     assert.match(edgePlain, /∂\s*x/);
     assert.doesNotMatch(edgePlain, /\\partialx/);
     assert.match(edgePlain, /#2\+y/);
+    assert.match(edgePlain, /#1\+z/);
     assert.match(edgePlain, /ℝ.*ℚ/);
     assert.ok(edgeRaw.includes("https://example.com/$x$/$$y$$"), "Markdown link destination must remain intact");
+    assert.ok(edgeRaw.includes("https://example.com/$a$"), "Titled Markdown link destination must remain intact");
   } finally {
     ext.events.get("session_shutdown")?.({ reason: "test" });
   }

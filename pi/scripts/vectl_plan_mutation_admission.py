@@ -121,7 +121,9 @@ def _explicit_allowed_paths(step: dict[str, Any]) -> list[str]:
         if not trimmed:
             continue
         trailing_slash = trimmed.endswith("/")
-        norm = posixpath.normpath(trimmed).lstrip("./")
+        norm = posixpath.normpath(trimmed)
+        if norm.startswith("/"):
+            norm = norm.lstrip("/")
         if not norm or norm == ".":
             continue
         if trailing_slash and not norm.endswith("/"):
@@ -567,7 +569,8 @@ def _validate_phase_repair_fuse(
                 [
                     s
                     for s in base_steps[base_gates[0] + 1 :]
-                    if s.get("status") in _IMMUTABLE_STATUSES and _is_writable_step(s)
+                    if (s.get("status") in _IMMUTABLE_STATUSES or _has_rejection_audit(s))
+                    and _is_writable_step(s)
                 ],
             ).keys()
         )

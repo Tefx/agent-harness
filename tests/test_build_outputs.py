@@ -144,6 +144,8 @@ def test_larva_overlay_unions_extension_sources_and_prefix_rules(isolated_harnes
     ("npm:@example/sample@1.0.0", "0.99.99", True),
     ("npm:sample@1.0.0", "1.0.0-beta.1", True),
     ("npm:sample@1.0.0-beta.2", "1.0.0-beta.1", True),
+    ("npm:sample@1.0.0-beta.10", "1.0.0-beta.2", True),
+    ("npm:sample@1.0.0-beta.2", "1.0.0-beta.10", False),
     ("npm:sample@1.0.0-beta.1", "1.0.0", False),
     ("npm:sample@1.0.0", "1.0.0+fixture", False),
     ("npm:sample@1.0.0", None, True),

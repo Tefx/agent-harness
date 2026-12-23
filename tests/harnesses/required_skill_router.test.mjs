@@ -13,6 +13,8 @@ const {
   extractRequiredSkills,
   isAllowedBlindTesterPath,
   resolveLarvaActivePersonaId,
+  shouldBlockBlindTesterToolCall,
+  shouldBlockUniversalToolAdmission,
   shouldBlockUntilRequiredSkillsLoaded,
 } = await createJiti(import.meta.url).import(
   fileURLToPath(new URL("../../pi/extensions/required-skill-router/index.ts", import.meta.url)),
@@ -431,14 +433,34 @@ test("extractRequiredSkills handles uppercase required_skills and blind-tester e
     ["dse-closure", "contract-and-simplicity"],
   );
   assert.equal(isAllowedBlindTesterPath("/tmp/worktree/src/app.py", "read"), false);
+  assert.equal(isAllowedBlindTesterPath("/tmp/worktree/src", "search"), false);
+  assert.equal(isAllowedBlindTesterPath("tests/../lib/internal.py", "read"), false);
   assert.equal(isAllowedBlindTesterPath("/tmp/probe.py", "read"), true);
   assert.equal(isAllowedBlindTesterPath("/abs/worktree/tests", "search"), true);
   assert.equal(isAllowedBlindTesterPath("/abs/worktree/specs/helper.ts", "read"), true);
 
-  // Codemode tools.bash mutation gate: read-only literal allowed, mutating or dynamic blocked until required skill loaded
+  // Codemode blind-tester & universal admission fail closed on omitted/relative paths
+  assert.equal(
+    shouldBlockBlindTesterToolCall("codemode", { code: 'return await tools.grep({ pattern: "secret" });' }).block,
+    true,
+  );
+  assert.equal(
+    shouldBlockUniversalToolAdmission("codemode", { code: 'return await tools.codegraph_explore({ query: "x", projectPath: "." });' }).block,
+    true,
+  );
+
+  // Codemode tools.bash mutation gate: read-only literal allowed, mutating/dynamic/interpolated blocked until required skill loaded
   assert.equal(
     shouldBlockUntilRequiredSkillsLoaded("codemode", { code: 'await tools.bash({ command: "git status" })' }, ["dse-closure"], []).block,
     false,
+  );
+  assert.equal(
+    shouldBlockUntilRequiredSkillsLoaded("codemode", { code: 'await tools.bash({ command: "git add -A" })' }, ["dse-closure"], []).block,
+    true,
+  );
+  assert.equal(
+    shouldBlockUntilRequiredSkillsLoaded("codemode", { code: "await tools.bash({ command: `${cmd}` })" }, ["dse-closure"], []).block,
+    true,
   );
   assert.equal(
     shouldBlockUntilRequiredSkillsLoaded("codemode", { code: 'await tools.bash({ command: "rm -rf /tmp/foo" })' }, ["dse-closure"], []).block,

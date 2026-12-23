@@ -96,6 +96,7 @@ function replayBranchReminders(ctx: ExtensionContext | undefined, nowMs: number)
   if (!Array.isArray(entries)) return { nextId: 0, pending: [] };
   const callMessages = new Map<string, string>();
   const active = new Map<string, PendingReminder>();
+  const explicitIds = new Set<string>();
   let maxId = 0;
 
   for (const raw of entries) {
@@ -114,8 +115,10 @@ function replayBranchReminders(ctx: ExtensionContext | undefined, nowMs: number)
         data.message.trim()
       ) {
         active.set(id, { id, dueAt: data.dueAt, message: data.message });
+        explicitIds.add(id);
       } else if (data.op === "cancel" && id) {
         active.delete(id);
+        explicitIds.delete(id);
       }
       continue;
     }
@@ -182,7 +185,7 @@ function replayBranchReminders(ctx: ExtensionContext | undefined, nowMs: number)
   }
 
   const pending = [...active.values()]
-    .filter((item) => Date.parse(item.dueAt) >= nowMs - LEGACY_RELOAD_GRACE_MS)
+    .filter((item) => explicitIds.has(item.id) || Date.parse(item.dueAt) >= nowMs - LEGACY_RELOAD_GRACE_MS)
     .sort((a, b) => a.dueAt.localeCompare(b.dueAt));
   return { nextId: maxId, pending };
 }
@@ -250,18 +253,24 @@ export default function (pi: ExtensionAPI) {
     reminders.set(id, { id, dueAt, message, timer });
   };
   const cancel = (id: string) => {
+    let removed = false;
     const reminder = reminders.get(id);
     if (reminder) {
       clearTimeout(reminder.timer);
       reminders.delete(id);
-      changed();
-      return true;
+      removed = true;
+    } else if (deferredDuringCompaction.delete(id)) {
+      removed = true;
     }
-    if (deferredDuringCompaction.delete(id)) {
-      changed();
-      return true;
+    if (!removed) return false;
+    if (typeof (pi as { appendEntry?: unknown }).appendEntry === "function") {
+      (pi as { appendEntry: (type: string, data: unknown) => void }).appendEntry(REMINDER_STATE_ENTRY_TYPE, {
+        op: "cancel",
+        id,
+      });
     }
-    return false;
+    changed();
+    return true;
   };
 
   pi.on("session_before_compact", () => {
@@ -353,12 +362,6 @@ export default function (pi: ExtensionAPI) {
     async execute(_callId, { id }, signal) {
       if (signal?.aborted) throw new Error("Reminder cancellation aborted.");
       const cancelled = cancel(id);
-      if (cancelled && typeof (pi as { appendEntry?: unknown }).appendEntry === "function") {
-        (pi as { appendEntry: (type: string, data: unknown) => void }).appendEntry(REMINDER_STATE_ENTRY_TYPE, {
-          op: "cancel",
-          id,
-        });
-      }
       return {
         content: [{ type: "text", text: cancelled ? `Cancelled ${id}.` : `${id} is not pending (already fired, cancelled, or unknown).` }],
         details: { id, cancelled },

@@ -1172,6 +1172,51 @@ def test_admission_canonicalizes_paths_normalizes_vectl_defaults_and_blocks_gate
     assert v_nogate["decision"] == "reject"
     assert "cannot remove its last gate step" in v_nogate["reason"]
 
+    # 4. Dot-prefixed directories retain identity (.config/tool.py != config/tool.py)
+    cand_dot = {
+        "project": "demo",
+        "phases": [
+            {
+                "id": "p",
+                "status": "active",
+                "steps": [
+                    {"id": "p.a", "status": "pending", "agent": "software-engineer", "description": _desc_with_path(".config/tool.py")},
+                    {"id": "p.b", "status": "pending", "agent": "software-engineer", "description": _desc_with_path("config/tool.py")},
+                ],
+            }
+        ],
+    }
+    _, v_dot, _, _, _ = _run_adapter(tmp_path, {"project": "demo", "phases": []}, cand_dot)
+    assert v_dot["decision"] == "approve"
+
+    # 5. Removing the last gate after a rejected pending post-gate repair is also rejected
+    base_rej_repair = {
+        "project": "demo",
+        "phases": [
+            {
+                "id": "p",
+                "status": "active",
+                "steps": [
+                    {"id": "p.done1", "status": "done", "agent": "software-engineer", "description": _desc_with_path("src/a.py")},
+                    {"id": "p.gate", "status": "pending", "agent": "gate-reviewer", "description": "step_type: gate\nrepo_change_policy: no_repo_change\n"},
+                    {
+                        "id": "p.fix_rej",
+                        "status": "pending",
+                        "agent": "software-engineer",
+                        "depends_on": ["p.done1"],
+                        "rejection_history": [{"reason": "failed test"}],
+                        "description": _desc_with_path("src/b.py"),
+                    },
+                ],
+            }
+        ],
+    }
+    cand_rej_no_gate = yaml.safe_load(yaml.safe_dump(base_rej_repair))
+    cand_rej_no_gate["phases"][0]["steps"] = [s for s in cand_rej_no_gate["phases"][0]["steps"] if s["id"] != "p.gate"]
+    _, v_rej_nogate, _, _, _ = _run_adapter(tmp_path, base_rej_repair, cand_rej_no_gate)
+    assert v_rej_nogate["decision"] == "reject"
+    assert "cannot remove its last gate step" in v_rej_nogate["reason"]
+
 
 
 

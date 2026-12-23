@@ -141,7 +141,7 @@ function stickyShadowLine(width: number) {
 }
 
 function renderedCodeFenceLang(line: string) {
-  const match = /^```([^`]*)$/.exec(stripTerminalControls(line).trim());
+  const match = /^```([^`]*)$/.exec(stripTerminalControls(line).trimEnd());
   if (!match) return undefined;
   return match[1]?.trim() ?? "";
 }
@@ -379,7 +379,10 @@ class StickyReaderPanel implements Component {
 
   private clampScroll() {
     const maxScroll = this.maxScroll();
-    if (this.following) {
+    if (maxScroll === 0) {
+      this.following = true;
+      this.pausedScrollTop = 0;
+    } else if (this.following) {
       this.pausedScrollTop = maxScroll;
     } else {
       this.pausedScrollTop = Math.max(0, Math.min(maxScroll, this.pausedScrollTop));
@@ -392,6 +395,7 @@ export default function stickyReader(pi: ExtensionAPI) {
   let enabled = process.env.PI_STICKY_READER === "1";
   let hasActiveStream = false;
   let attached = false;
+  let overlayGen = 0;
   let overlayHandle: OverlayHandle | undefined;
   let overlayDone: ((result: undefined) => void) | undefined;
   let mouseMode: MouseMode = process.env.PI_STICKY_READER_MOUSE === "0" ? "off" : "on";
@@ -486,8 +490,13 @@ export default function stickyReader(pi: ExtensionAPI) {
     }
 
     attached = true;
+    const gen = ++overlayGen;
     void ctx.ui.custom<undefined>(
       (tui, theme, _keybindings, done) => {
+        if (gen !== overlayGen) {
+          done(undefined);
+          return panel;
+        }
         panel.bind(tui, theme);
         overlayDone = done;
         return panel;
@@ -503,14 +512,17 @@ export default function stickyReader(pi: ExtensionAPI) {
           nonCapturing: true,
         },
         onHandle: (handle) => {
+          if (gen !== overlayGen) return;
           overlayHandle = handle;
           syncMouseTracking();
         },
       },
     ).catch((error) => {
+      if (gen !== overlayGen) return;
       const message = error instanceof Error ? error.message : String(error);
       ctx.ui.notify(`Sticky reader overlay error: ${message}`, "error");
     }).finally(() => {
+      if (gen !== overlayGen) return;
       overlayHandle = undefined;
       overlayDone = undefined;
       attached = false;
@@ -521,6 +533,7 @@ export default function stickyReader(pi: ExtensionAPI) {
   function closeOverlay(ctx: ExtensionContext) {
     if (ctx.mode !== "tui") return;
     if (!attached) return;
+    overlayGen += 1;
     disableMouseTracking();
     attached = false;
     const done = overlayDone;
@@ -533,6 +546,7 @@ export default function stickyReader(pi: ExtensionAPI) {
     const existing = lastAssistantText(ctx);
     if (existing) panel.setContent(existing, "Last assistant response");
     else panel.setContent("", "No assistant response captured yet");
+    panel.jumpBottom();
   }
 
   function setEnabled(ctx: ExtensionContext, next: boolean, notify = true) {

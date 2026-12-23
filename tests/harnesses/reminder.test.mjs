@@ -490,6 +490,7 @@ test("list_reminders formats multi-line JSON and retains leading IDs when trunca
 test("replays extension-owned reminder_state receipts and expires abandoned reload snapshots", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const dueSoon = new Date(Date.now() + 60_000).toISOString();
+  const dueOverdue = new Date(Date.now() - 30_000).toISOString();
   const receiptCtx = {
     mode: "print",
     hasUI: false,
@@ -499,12 +500,45 @@ test("replays extension-owned reminder_state receipts and expires abandoned relo
         { type: "custom", customType: "reminder_state", data: { op: "schedule", id: "reminder-7", dueAt: dueSoon, message: "from-receipt" } },
         { type: "custom", customType: "reminder_state", data: { op: "schedule", id: "reminder-8", dueAt: dueSoon, message: "cancelled-receipt" } },
         { type: "custom", customType: "reminder_state", data: { op: "cancel", id: "reminder-8" } },
+        { type: "custom", customType: "reminder_state", data: { op: "schedule", id: "reminder-9", dueAt: dueOverdue, message: "overdue-explicit" } },
       ],
     },
   };
   const r1 = createRuntime({ ctx: receiptCtx });
   r1.events.get("session_start")({ reason: "reload" }, receiptCtx);
-  assert.deepEqual(await pending(r1), [{ id: "reminder-7", dueAt: dueSoon, message: "from-receipt" }]);
+  assert.deepEqual(await pending(r1), [
+    { id: "reminder-9", dueAt: dueOverdue, message: "overdue-explicit" },
+    { id: "reminder-7", dueAt: dueSoon, message: "from-receipt" },
+  ]);
+
+  // TUI /reminders cancellation writes the same durable reminder_state cancel receipt.
+  const uiEntries = [];
+  const uiTools = new Map();
+  const uiCommands = new Map();
+  const uiEvents = new Map();
+  const uiCtx = {
+    mode: "tui",
+    hasUI: true,
+    ui: { setStatus() {}, notify() {}, custom: (factory) => new Promise((resolve) => {
+      const comp = factory({ terminal: { rows: 24 }, requestRender() {} }, { fg: (_t, s) => s }, { matches: () => false }, resolve);
+      comp.handleInput("\r");
+      comp.handleInput("\r");
+      comp.handleInput("\x1b");
+    }) },
+    sessionManager: { getSessionId: () => "sess-tui-cancel", getBranch: () => uiEntries },
+  };
+  reminder({
+    on: (name, fn) => uiEvents.set(name, fn),
+    registerTool: (def) => uiTools.set(def.name, def),
+    registerCommand: (name, def) => uiCommands.set(name, def),
+    sendMessage() {},
+    appendEntry: (customType, data) => uiEntries.push({ type: "custom", customType, data }),
+  });
+  uiEvents.get("session_start")({ reason: "startup" }, uiCtx);
+  await uiTools.get("schedule_reminder").execute("call-1", { delay_seconds: 60, message: "tui-cancel-me" });
+  await uiCommands.get("reminders").handler("", uiCtx);
+  assert.equal(uiEntries.some((e) => e.customType === "reminder_state" && e.data?.op === "cancel" && e.data?.id === "reminder-1"), true);
+  uiEvents.get("session_shutdown")({ reason: "quit" }, uiCtx);
 
   // Stash on reload, then advance clock past 15s TTL without replacement -> abandoned snapshot expires.
   r1.events.get("session_shutdown")({ reason: "reload" }, receiptCtx);
