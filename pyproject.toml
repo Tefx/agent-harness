@@ -1,0 +1,25 @@
+[project]
+name = "agent-harness"
+version = "0.1.0"
+description = "Declarative multi-agent engineering harness for Pi, Larva, Nunc, and Vectl"
+license = "FSL-1.1-MIT"
+authors = [
+    { name = "Agent Harness Contributors", email = "contributors@example.com" }
+]
+requires-python = ">=3.10"
+dependencies = [
+    "PyYAML>=6.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+norecursedirs = ["tests/harnesses", "tests/live"]
