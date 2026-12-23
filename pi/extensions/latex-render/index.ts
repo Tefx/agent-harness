@@ -252,8 +252,19 @@ export class LatexRenderController {
       allowBlockImages && supportsInlineVirtualPlacements();
 
     const { masked, restore } = protectCodeRegions(markdown);
+    const linkTargets: string[] = [];
+    const linkToken = (idx: number) => `\u{e0fe}LINK_${idx}\u{e0fe}`;
+    const linkMasked = masked.replace(
+      /(\]\()([^)\s\n]+(?:\([^)\s\n]*\)[^)\s\n]*)*)(\))/g,
+      (full, open: string, dest: string, close: string) => {
+        if (!dest.includes("$") && !dest.includes("\\(") && !dest.includes("\\[")) return full;
+        const idx = linkTargets.length;
+        linkTargets.push(dest);
+        return `${open}${linkToken(idx)}${close}`;
+      },
+    );
     const macros: MacroMap = {};
-    let working = extractLatexMacros(masked, macros);
+    let working = extractLatexMacros(linkMasked, macros);
     working = protectTableMathPipes(working);
     working = promoteStandaloneEnvironments(working);
 
@@ -278,6 +289,9 @@ export class LatexRenderController {
       macros,
     });
 
+    if (linkTargets.length > 0) {
+      working = working.replace(/\u{e0fe}LINK_(\d+)\u{e0fe}/gu, (_m, idx: string) => linkTargets[Number(idx)] ?? "");
+    }
     return restore(working);
   }
 

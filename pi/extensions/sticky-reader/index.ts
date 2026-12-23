@@ -199,7 +199,8 @@ class StickyReaderPanel implements Component {
   private title = "No assistant response captured yet";
   private fixedContentHeight = FIXED_CONTENT_HEIGHT;
   private effectiveContentHeight = FIXED_CONTENT_HEIGHT ?? 10;
-  private scrollFromBottom = 0;
+  private following = true;
+  private pausedScrollTop = 0;
   private lastWrappedLines: string[] = [];
 
   bind(tui: TuiLike, theme: Theme) {
@@ -208,10 +209,8 @@ class StickyReaderPanel implements Component {
   }
 
   setContent(text: string, title = "Last assistant response") {
-    const wasFollowingBottom = this.scrollFromBottom === 0;
     this.text = text.trimEnd();
     this.title = title;
-    if (wasFollowingBottom) this.scrollFromBottom = 0;
     this.clampScroll();
     this.requestRender();
   }
@@ -244,7 +243,16 @@ class StickyReaderPanel implements Component {
 
   scrollLines(lines: number) {
     const maxScroll = this.maxScroll();
-    this.scrollFromBottom = Math.max(0, Math.min(maxScroll, this.scrollFromBottom + lines));
+    const currentTop = this.following ? maxScroll : this.pausedScrollTop;
+    // Positive `lines` scrolls up (toward older content); negative scrolls down toward bottom.
+    const nextTop = Math.max(0, Math.min(maxScroll, currentTop - lines));
+    if (nextTop >= maxScroll) {
+      this.following = true;
+      this.pausedScrollTop = maxScroll;
+    } else {
+      this.following = false;
+      this.pausedScrollTop = nextTop;
+    }
     this.requestRender();
   }
 
@@ -253,17 +261,24 @@ class StickyReaderPanel implements Component {
   }
 
   jumpTop() {
-    this.scrollFromBottom = this.maxScroll();
+    if (this.maxScroll() === 0) {
+      this.following = true;
+      this.pausedScrollTop = 0;
+    } else {
+      this.following = false;
+      this.pausedScrollTop = 0;
+    }
     this.requestRender();
   }
 
   jumpBottom() {
-    this.scrollFromBottom = 0;
+    this.following = true;
+    this.pausedScrollTop = this.maxScroll();
     this.requestRender();
   }
 
   isAtBottom() {
-    return this.scrollFromBottom === 0;
+    return this.following || this.pausedScrollTop >= this.maxScroll();
   }
 
   render(width: number): string[] {
@@ -284,7 +299,7 @@ class StickyReaderPanel implements Component {
     this.clampScroll();
 
     const maxScroll = this.maxScroll();
-    const start = Math.max(0, maxScroll - this.scrollFromBottom);
+    const start = this.following ? maxScroll : Math.max(0, Math.min(maxScroll, this.pausedScrollTop));
     const end = Math.min(renderedContent.length, start + this.effectiveContentHeight);
     const visible = renderedContent.slice(start, end);
 
@@ -363,13 +378,19 @@ class StickyReaderPanel implements Component {
   }
 
   private clampScroll() {
-    this.scrollFromBottom = Math.max(0, Math.min(this.maxScroll(), this.scrollFromBottom));
+    const maxScroll = this.maxScroll();
+    if (this.following) {
+      this.pausedScrollTop = maxScroll;
+    } else {
+      this.pausedScrollTop = Math.max(0, Math.min(maxScroll, this.pausedScrollTop));
+    }
   }
 }
 
 export default function stickyReader(pi: ExtensionAPI) {
   const panel = new StickyReaderPanel();
   let enabled = process.env.PI_STICKY_READER === "1";
+  let hasActiveStream = false;
   let attached = false;
   let overlayHandle: OverlayHandle | undefined;
   let overlayDone: ((result: undefined) => void) | undefined;
@@ -379,17 +400,26 @@ export default function stickyReader(pi: ExtensionAPI) {
   let mouseTrackingActive = false;
   let unsubscribeTerminalInput: (() => void) | undefined;
 
+  const onProcessExit = () => {
+    if (mouseTrackingActive) {
+      writeTerminalControl("\x1b[?1000l\x1b[?1006l");
+      mouseTrackingActive = false;
+    }
+  };
+
   function enableMouseTracking() {
     if (mouseTrackingActive || mouseMode === "off") return;
     // Enable normal mouse tracking + SGR coordinates. Wheel events are then delivered to onTerminalInput.
     writeTerminalControl("\x1b[?1006h\x1b[?1000h");
     mouseTrackingActive = true;
+    process.once("exit", onProcessExit);
   }
 
   function disableMouseTracking() {
     if (!mouseTrackingActive) return;
     writeTerminalControl("\x1b[?1000l\x1b[?1006l");
     mouseTrackingActive = false;
+    process.off("exit", onProcessExit);
   }
 
   function syncMouseTracking() {
@@ -488,13 +518,6 @@ export default function stickyReader(pi: ExtensionAPI) {
     });
   }
 
-  function hideOverlay(ctx: ExtensionContext) {
-    if (ctx.mode !== "tui") return;
-    if (!attached) return;
-    disableMouseTracking();
-    overlayHandle?.setHidden(true);
-  }
-
   function closeOverlay(ctx: ExtensionContext) {
     if (ctx.mode !== "tui") return;
     if (!attached) return;
@@ -515,26 +538,29 @@ export default function stickyReader(pi: ExtensionAPI) {
   function setEnabled(ctx: ExtensionContext, next: boolean, notify = true) {
     enabled = next;
     if (enabled) {
-      syncFromBranch(ctx);
+      if (!hasActiveStream) syncFromBranch(ctx);
       installTerminalInput(ctx);
       attach(ctx);
     } else {
-      hideOverlay(ctx);
+      closeOverlay(ctx);
     }
     if (notify) ctx.ui.notify(`Sticky reader ${enabled ? "enabled" : "disabled"}.`, "info");
   }
 
   pi.on("session_start", async (_event, ctx) => {
+    hasActiveStream = false;
     syncFromBranch(ctx);
     installTerminalInput(ctx);
     if (enabled) attach(ctx);
   });
 
   pi.on("session_tree", async (_event, ctx) => {
+    hasActiveStream = false;
     syncFromBranch(ctx);
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
+    hasActiveStream = false;
     disableMouseTracking();
     uninstallTerminalInput();
     closeOverlay(ctx);
@@ -545,12 +571,14 @@ export default function stickyReader(pi: ExtensionAPI) {
     if (message?.role !== "assistant") return;
     const text = contentToText(message.content);
     if (!text) return;
+    hasActiveStream = true;
     panel.setContent(text, `Streaming response ${currentTimeLabel()}`);
   });
 
   pi.on("message_end", async (event, _ctx) => {
     const message = (event as { message?: AssistantLike }).message;
     if (message?.role !== "assistant") return;
+    hasActiveStream = false;
     const text = contentToText(message.content);
     if (!text) return;
     panel.setContent(text, `Last assistant response ${currentTimeLabel()}`);

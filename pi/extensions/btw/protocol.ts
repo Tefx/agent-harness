@@ -412,7 +412,14 @@ export function extractLastAssistantText(entries: unknown[]): string | undefined
     if (entry.type !== "message") continue;
     const msg = objectRecord(entry.message);
     if (msg.role !== "assistant") continue;
-    if (msg.stopReason === "error" || msg.stopReason === "aborted") continue;
+    if (
+      msg.stopReason === "error" ||
+      msg.stopReason === "aborted" ||
+      msg.stopReason === "toolUse" ||
+      msg.stopReason === "length"
+    ) {
+      continue;
+    }
     const text = extractTextFromContent(msg.content);
     if (text) return text;
   }
@@ -548,7 +555,7 @@ export function parseBtwCommandArgs(rawArgs: string): ParsedBtwCommand {
   if (personaMatch) {
     persona = validatePersona(personaMatch[1]);
     rest = (personaMatch[2] ?? "").trim();
-  } else if (/^(?:--persona|-p)$/.test(rest)) {
+  } else if (/^(?:--persona|-p)(?:=(?:\s|$)|$)/.test(rest)) {
     throw new Error("Missing persona value after --persona.");
   }
 

@@ -4,7 +4,7 @@ import { Type } from "typebox";
 
 // Session-local, one-shot reminders. Pending reminders survive /reload; leaving the session cancels them.
 type PendingReminder = { id: string; dueAt: string; message: string };
-type ReloadSnapshot = { nextId: number; pending: PendingReminder[] };
+type ReloadSnapshot = { nextId: number; pending: PendingReminder[]; createdAtMs?: number };
 type ReloadStash = {
   bySessionId: Map<string, ReloadSnapshot>;
   byUi: WeakMap<object, ReloadSnapshot>;
@@ -12,8 +12,10 @@ type ReloadStash = {
 
 const RELOAD_STASH_SYMBOL = Symbol.for("pi.reminder.reload-stash");
 const TIMER_EVENT_PREFIX = "[TIMER_EVENT] ";
+const REMINDER_STATE_ENTRY_TYPE = "reminder_state";
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const LEGACY_RELOAD_GRACE_MS = 5_000;
+const RELOAD_SNAPSHOT_TTL_MS = 15_000;
 
 function getReloadStash(): ReloadStash {
   const host = globalThis as typeof globalThis & { [RELOAD_STASH_SYMBOL]?: ReloadStash };
@@ -29,28 +31,43 @@ function parseReminderSeq(id: unknown): number {
 
 function putReloadSnapshot(ctx: ExtensionContext | undefined, snapshot: ReloadSnapshot): void {
   const stash = getReloadStash();
+  const now = Date.now();
+  for (const [key, value] of stash.bySessionId) {
+    if (typeof value.createdAtMs === "number" && now - value.createdAtMs > RELOAD_SNAPSHOT_TTL_MS) {
+      stash.bySessionId.delete(key);
+    }
+  }
+  const stamped: ReloadSnapshot = { ...snapshot, createdAtMs: now };
   const sessionId = ctx?.sessionManager?.getSessionId?.();
   if (typeof sessionId === "string" && sessionId.length > 0) {
-    stash.bySessionId.set(sessionId, snapshot);
+    stash.bySessionId.set(sessionId, stamped);
     return;
   }
   if (ctx?.ui && typeof ctx.ui === "object") {
-    stash.byUi.set(ctx.ui, snapshot);
+    stash.byUi.set(ctx.ui, stamped);
   }
 }
 
 function takeReloadSnapshot(ctx: ExtensionContext | undefined): ReloadSnapshot | undefined {
   const stash = getReloadStash();
+  const now = Date.now();
+  const fresh = (snapshot: ReloadSnapshot | undefined): ReloadSnapshot | undefined => {
+    if (!snapshot) return undefined;
+    if (typeof snapshot.createdAtMs === "number" && now - snapshot.createdAtMs > RELOAD_SNAPSHOT_TTL_MS) {
+      return undefined;
+    }
+    return snapshot;
+  };
   const sessionId = ctx?.sessionManager?.getSessionId?.();
   if (typeof sessionId === "string" && sessionId.length > 0) {
     const snapshot = stash.bySessionId.get(sessionId);
     stash.bySessionId.delete(sessionId);
-    return snapshot;
+    return fresh(snapshot);
   }
   if (ctx?.ui && typeof ctx.ui === "object") {
     const snapshot = stash.byUi.get(ctx.ui);
     stash.byUi.delete(ctx.ui);
-    return snapshot;
+    return fresh(snapshot);
   }
   return undefined;
 }
@@ -84,6 +101,24 @@ function replayBranchReminders(ctx: ExtensionContext | undefined, nowMs: number)
   for (const raw of entries) {
     if (!raw || typeof raw !== "object") continue;
     const entry = raw as Record<string, unknown>;
+    if (entry.type === "custom" && entry.customType === REMINDER_STATE_ENTRY_TYPE) {
+      const data = (entry.data && typeof entry.data === "object" ? entry.data : {}) as Record<string, unknown>;
+      const id = typeof data.id === "string" ? data.id : undefined;
+      if (id) maxId = Math.max(maxId, parseReminderSeq(id));
+      if (
+        data.op === "schedule" &&
+        id &&
+        typeof data.dueAt === "string" &&
+        Number.isFinite(Date.parse(data.dueAt)) &&
+        typeof data.message === "string" &&
+        data.message.trim()
+      ) {
+        active.set(id, { id, dueAt: data.dueAt, message: data.message });
+      } else if (data.op === "cancel" && id) {
+        active.delete(id);
+      }
+      continue;
+    }
     if (entry.type === "custom_message" && entry.customType === "reminder") {
       const firedId = extractCustomReminderId(entry.content);
       if (firedId) {
@@ -318,6 +353,12 @@ export default function (pi: ExtensionAPI) {
     async execute(_callId, { id }, signal) {
       if (signal?.aborted) throw new Error("Reminder cancellation aborted.");
       const cancelled = cancel(id);
+      if (cancelled && typeof (pi as { appendEntry?: unknown }).appendEntry === "function") {
+        (pi as { appendEntry: (type: string, data: unknown) => void }).appendEntry(REMINDER_STATE_ENTRY_TYPE, {
+          op: "cancel",
+          id,
+        });
+      }
       return {
         content: [{ type: "text", text: cancelled ? `Cancelled ${id}.` : `${id} is not pending (already fired, cancelled, or unknown).` }],
         details: { id, cancelled },
@@ -452,6 +493,14 @@ export default function (pi: ExtensionAPI) {
       const id = `reminder-${++nextId}`;
       const dueAt = new Date(Date.now() + delay_seconds * 1000).toISOString();
       arm({ id, dueAt, message }, delay_seconds * 1000);
+      if (typeof (pi as { appendEntry?: unknown }).appendEntry === "function") {
+        (pi as { appendEntry: (type: string, data: unknown) => void }).appendEntry(REMINDER_STATE_ENTRY_TYPE, {
+          op: "schedule",
+          id,
+          dueAt,
+          message,
+        });
+      }
       changed();
 
       return {

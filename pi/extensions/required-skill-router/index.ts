@@ -9,7 +9,7 @@ type SkillTag = {
 
 const TAG_RE = /\[REQUIRES_SKILL:\s*([a-z0-9][a-z0-9-]{0,63})\s*\]/gi;
 const FIELD_RE = /(?:^|\n)\s*required_skills\s*:\s*(?:\[([^\]]+)\]|\n((?:\s*-\s*[a-z0-9][a-z0-9-]{0,63}\s*\n?)+))/gi;
-const ITEM_RE = /[a-z0-9][a-z0-9-]{0,63}/g;
+const ITEM_RE = /[a-z0-9][a-z0-9-]{0,63}/gi;
 const SAFE_REDIRECT_RE = /(?:^|\s)(?:\d*|&)?>>?\s*(?:\/dev\/null\b|&\d+)/g;
 const MUTATING_BASH_RE = /(^|[;&|]\s*)(rm\s|mv\s|cp\s|touch\s|mkdir\s|rmdir\s|chmod\s|chown\s|install\s|tee\s|python3?\s+-c\s|node\s+-e\s|npm\s+(install|i)\b|pnpm\s+(install|add)\b|yarn\s+add\b)|\s(>|>>|2>|&>)\s*\S/;
 const MUTATING_CODEMODE_RE = /\btools\.(?:edit|write)\s*\(/;
@@ -82,6 +82,10 @@ export function isBlindTesterSystemPrompt(systemPrompt: string): boolean {
 export function isAllowedBlindTesterPath(rawPath: string, mode: "read" | "search" | "write" = "read"): boolean {
   const norm = String(rawPath || "").trim().replace(/\\/g, "/").replace(/^\.\//, "");
   if (!norm || norm === ".") return false;
+  const low = norm.toLowerCase();
+  if (low === "src" || low.startsWith("src/") || low.includes("/src/")) {
+    return false;
+  }
   if (
     norm.startsWith("/tmp/") ||
     norm.startsWith("/private/tmp/") ||
@@ -93,15 +97,12 @@ export function isAllowedBlindTesterPath(rawPath: string, mode: "read" | "search
   ) {
     return mode !== "write" || norm.startsWith("/tmp/") || norm.startsWith("/private/tmp/") || norm.startsWith("/var/folders/");
   }
-  const low = norm.toLowerCase();
-  if (low === "src" || low.startsWith("src/") || low.includes("/src/")) {
-    return false;
-  }
   const base = low.split("/").pop() || "";
   const inTestTree =
     low === "tests" || low === "test" || low === "e2e" || low === "spec" || low === "specs" ||
     low.startsWith("tests/") || low.startsWith("test/") || low.startsWith("e2e/") || low.startsWith("spec/") || low.startsWith("specs/") ||
-    low.includes("/tests/") || low.includes("/test/") || low.includes("/e2e/") ||
+    low.includes("/tests/") || low.includes("/test/") || low.includes("/e2e/") || low.includes("/spec/") || low.includes("/specs/") ||
+    low.endsWith("/tests") || low.endsWith("/test") || low.endsWith("/e2e") || low.endsWith("/spec") || low.endsWith("/specs") ||
     base === "conftest.py" || base.startsWith("test_") || base.includes(".test.") || base.includes("_test.") || base.includes(".spec.");
   if (inTestTree) return true;
   if (mode === "write") return false;

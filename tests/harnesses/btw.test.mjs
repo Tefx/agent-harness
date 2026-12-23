@@ -759,3 +759,15 @@ test("JSON byte caps hold under escape-heavy content, missing pi-larva omits --l
     rmSync(sockDir, { recursive: true, force: true });
   }
 });
+
+test("btw rejects incomplete --persona= values and skips unfinished toolUse/length replies on /push", () => {
+  assert.throws(() => protocol.parseBtwCommandArgs("--persona="), /Missing persona value/);
+  assert.throws(() => protocol.parseBtwCommandArgs("-p= "), /Missing persona value/);
+
+  const entries = [
+    { type: "message", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Completed answer" }] } },
+    { type: "message", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: "Checking logs..." }] } },
+    { type: "message", message: { role: "assistant", stopReason: "length", content: [{ type: "text", text: "Truncated..." }] } },
+  ];
+  assert.equal(protocol.extractLastAssistantText(entries), "Completed answer");
+});

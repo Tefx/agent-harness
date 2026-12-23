@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import sys
@@ -116,9 +117,16 @@ def _explicit_allowed_paths(step: dict[str, Any]) -> list[str]:
             raw_items.append(re.sub(r"^\s*-\s*", "", line))
     cleaned: list[str] = []
     for raw in raw_items:
-        norm = raw.strip().strip("'\"` ").replace("\\", "/").lstrip("./")
-        if norm:
-            cleaned.append(norm)
+        trimmed = raw.strip().strip("'\"` ").replace("\\", "/")
+        if not trimmed:
+            continue
+        trailing_slash = trimmed.endswith("/")
+        norm = posixpath.normpath(trimmed).lstrip("./")
+        if not norm or norm == ".":
+            continue
+        if trailing_slash and not norm.endswith("/"):
+            norm += "/"
+        cleaned.append(norm)
     return cleaned
 
 
@@ -269,8 +277,26 @@ def _steps_by_id(
 
 
 def _snapshot(record: dict[str, Any]) -> dict[str, Any]:
-    # Normalize record defaults, not nested evidence or arbitrary metadata.
-    return {key: value for key, value in record.items() if value is not None and value != [] and value != {}}
+    # Normalize record defaults emitted/omitted by Vectl's serializer without losing real evidence.
+    normalized: dict[str, Any] = {}
+    for key, value in record.items():
+        if value is None or value == [] or value == {}:
+            continue
+        if key == "verification" and value == "":
+            continue
+        if key == "affinity_override" and value is False:
+            continue
+        if key == "rejection_history" and isinstance(value, list):
+            items = [
+                {k: v for k, v in item.items() if not (k == "reviewer" and (v is None or v == ""))}
+                if isinstance(item, dict) else item
+                for item in value
+            ]
+            if items:
+                normalized[key] = items
+            continue
+        normalized[key] = value
+    return normalized
 
 
 def _phase_snapshot(phase: dict[str, Any]) -> dict[str, Any]:
@@ -534,7 +560,7 @@ def _validate_phase_repair_fuse(
 
     base_gates = [idx for idx, s in enumerate(base_steps) if _is_gate_step(s)]
     cand_gates = [idx for idx, s in enumerate(cand_steps) if _is_gate_step(s)]
-    if base_gates and cand_gates:
+    if base_gates:
         post_gate_immutable_writable = set(
             _phase_step_index_map(
                 phase_id,
@@ -546,14 +572,19 @@ def _validate_phase_repair_fuse(
             ).keys()
         )
         if post_gate_immutable_writable:
-            for pre_step in cand_steps[: cand_gates[0]]:
-                raw_id = pre_step["id"]
-                qualified = raw_id if "." in raw_id else f"{phase_id}.{raw_id}"
-                if raw_id in post_gate_immutable_writable or qualified in post_gate_immutable_writable:
-                    reasons.append(
-                        f"phase {phase_id!r} cannot relocate gate behind completed post-gate repair step {raw_id!r}"
-                    )
-                    break
+            if not cand_gates:
+                reasons.append(
+                    f"phase {phase_id!r} cannot remove its last gate step after completed post-gate repairs"
+                )
+            else:
+                for pre_step in cand_steps[: cand_gates[0]]:
+                    raw_id = pre_step["id"]
+                    qualified = raw_id if "." in raw_id else f"{phase_id}.{raw_id}"
+                    if raw_id in post_gate_immutable_writable or qualified in post_gate_immutable_writable:
+                        reasons.append(
+                            f"phase {phase_id!r} cannot relocate gate behind completed post-gate repair step {raw_id!r}"
+                        )
+                        break
 
     # Always validate candidate depends_on structure, acyclicity, per-step monolith bounds,
     # and disjoint concurrent production files.

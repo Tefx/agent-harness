@@ -8,7 +8,12 @@ const sdk = process.env.PI_PACKAGE_ROOT;
 if (!sdk) throw new Error("Set PI_PACKAGE_ROOT to the installed Pi package directory.");
 const require = createRequire(resolve(sdk, "package.json"));
 const { createJiti } = require("jiti");
-const { default: router, resolveLarvaActivePersonaId } = await createJiti(import.meta.url).import(
+const {
+  default: router,
+  extractRequiredSkills,
+  isAllowedBlindTesterPath,
+  resolveLarvaActivePersonaId,
+} = await createJiti(import.meta.url).import(
   fileURLToPath(new URL("../../pi/extensions/required-skill-router/index.ts", import.meta.url)),
 );
 
@@ -417,4 +422,15 @@ test("universal closed-world tool admission guards enforce absolute projectPath 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("extractRequiredSkills handles uppercase required_skills and blind-tester enforces /tmp src barrier and absolute test roots", () => {
+  assert.deepEqual(
+    extractRequiredSkills("required_skills: [DSE-CLOSURE, Contract-And-Simplicity]\n").map((s) => s.name),
+    ["dse-closure", "contract-and-simplicity"],
+  );
+  assert.equal(isAllowedBlindTesterPath("/tmp/worktree/src/app.py", "read"), false);
+  assert.equal(isAllowedBlindTesterPath("/tmp/probe.py", "read"), true);
+  assert.equal(isAllowedBlindTesterPath("/abs/worktree/tests", "search"), true);
+  assert.equal(isAllowedBlindTesterPath("/abs/worktree/specs/helper.ts", "read"), true);
 });

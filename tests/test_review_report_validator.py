@@ -696,3 +696,17 @@ def test_project_harness_gap_objects_validate_cleanly_in_findings_and_warnings()
     ]
     assert module.validate_report(g_rep, "gate", g_bind) == ("gate", [])
 
+    # Reject empty-object warnings and mutable git: branch names in bindings.
+    bad_warn = gate_report()
+    bad_warn["warnings"] = [{}]
+    _, warn_errs = module.validate_report(bad_warn, "gate", g_bind)
+    assert any("warnings" in e for e in warn_errs)
+
+    mutable_bind = gate_binding()
+    mutable_bind["target_ref"] = "git:main"
+    mutable_rep = gate_report()
+    mutable_rep["target_ref"] = "git:main"
+    _, ref_errs = module.validate_report(mutable_rep, "gate", mutable_bind)
+    assert any("immutable hex commit OID" in e for e in ref_errs)
+
+
