@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any, Sequence
 
 MAX_REPORT_BYTES = 64 * 1024
+GIT_IMMUTABLE_REF_RE = re.compile(r"^git:[0-9a-f]{7,64}$")
 GATE_SCHEMA_VERSION = "gate.report.v2"
 VERIFIER_SCHEMA_VERSION = "verifier.report.v2"
 BINDING_SCHEMA_VERSION = "review.report.binding.v1"
@@ -187,8 +189,8 @@ def _validate_gate(report: dict[str, Any]) -> list[str]:
         errors.append("findings must be an array of non-empty objects")
     else:
         _validate_nested_item_evidence_refs(report["findings"], "findings", root_evidence, errors)
-    if not _object_array(report["warnings"]):
-        errors.append("warnings must be an object array")
+    if not _object_array(report["warnings"], nonempty_records=True):
+        errors.append("warnings must be an array of non-empty objects")
     else:
         _validate_nested_item_evidence_refs(report["warnings"], "warnings", root_evidence, errors)
 
@@ -266,8 +268,8 @@ def _validate_verifier(report: dict[str, Any]) -> list[str]:
         errors.append("findings must be an array of non-empty objects")
     else:
         _validate_nested_item_evidence_refs(report["findings"], "findings", root_evidence, errors)
-    if not _object_array(report["warnings"]):
-        errors.append("warnings must be an object array")
+    if not _object_array(report["warnings"], nonempty_records=True):
+        errors.append("warnings must be an array of non-empty objects")
     else:
         _validate_nested_item_evidence_refs(report["warnings"], "warnings", root_evidence, errors)
     if not _string_array(report["errors"]):
@@ -372,6 +374,9 @@ def _validate_binding_schema(binding: Any, expected_kind: str = "auto") -> tuple
     for field in string_fields:
         if not _nonempty_string(binding[field]):
             errors.append(f"binding.{field} must be a non-empty string")
+    if isinstance(binding.get("target_ref"), str) and binding["target_ref"].startswith("git:"):
+        if not GIT_IMMUTABLE_REF_RE.fullmatch(binding["target_ref"]):
+            errors.append("binding.target_ref git: references must be an immutable hex commit OID")
     for field in array_fields:
         if not _string_array(binding[field], nonempty=field in {"scope", "authority_refs", "requirement_ids"}):
             errors.append(f"binding.{field} must be a unique string array")

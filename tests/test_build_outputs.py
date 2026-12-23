@@ -273,3 +273,22 @@ def test_overlay_hosts_policy_filters_packages_by_host(isolated_harness):
     assert "undeclared hosts" in bad.stderr
 
 
+def test_build_supports_excluding_vectl_ordered_default_tools_and_secret_models_mode(isolated_harness) -> None:
+    root, home, _, env = isolated_harness
+    overlay = home / "custom-overlay"
+    _put(overlay / "mcp/servers.overlay.json", {"mcpServers": {"vectl": {"_delete": True}}})
+    _put(overlay / "pi/settings.overlay.json", {"defaultTools": ["-grep", "+grep"]})
+    _put(overlay / "pi/models.overlay.json", {
+        "providers": {
+            "custom": {"baseUrl": "https://api.example.com", "apiKey": "inline-secret-value", "models": [{"id": "m1"}]},
+        },
+    })
+
+    out = _build(root, env, "--overlay", str(overlay))
+    assert "vectl" not in _json(out / "mcp.json")["mcpServers"]
+    tools = _json(out / "settings.base.merged.json")["defaultTools"]
+    assert tools.index("-grep") < tools.index("+grep")
+    assert (out / "models.json").stat().st_mode & 0o777 == 0o600
+
+
+

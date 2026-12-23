@@ -486,3 +486,36 @@ test("list_reminders formats multi-line JSON and retains leading IDs when trunca
   assert.equal(res.details.reminders.length, 15);
   s.events.get("session_shutdown")({ reason: "quit" });
 });
+
+test("replays extension-owned reminder_state receipts and expires abandoned reload snapshots", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const dueSoon = new Date(Date.now() + 60_000).toISOString();
+  const receiptCtx = {
+    mode: "print",
+    hasUI: false,
+    sessionManager: {
+      getSessionId: () => "sess-receipts",
+      getBranch: () => [
+        { type: "custom", customType: "reminder_state", data: { op: "schedule", id: "reminder-7", dueAt: dueSoon, message: "from-receipt" } },
+        { type: "custom", customType: "reminder_state", data: { op: "schedule", id: "reminder-8", dueAt: dueSoon, message: "cancelled-receipt" } },
+        { type: "custom", customType: "reminder_state", data: { op: "cancel", id: "reminder-8" } },
+      ],
+    },
+  };
+  const r1 = createRuntime({ ctx: receiptCtx });
+  r1.events.get("session_start")({ reason: "reload" }, receiptCtx);
+  assert.deepEqual(await pending(r1), [{ id: "reminder-7", dueAt: dueSoon, message: "from-receipt" }]);
+
+  // Stash on reload, then advance clock past 15s TTL without replacement -> abandoned snapshot expires.
+  r1.events.get("session_shutdown")({ reason: "reload" }, receiptCtx);
+  t.mock.timers.tick(20_000);
+  const emptyCtx = {
+    mode: "print",
+    hasUI: false,
+    sessionManager: { getSessionId: () => "sess-receipts", getBranch: () => [] },
+  };
+  const r2 = createRuntime({ ctx: emptyCtx });
+  r2.events.get("session_start")({ reason: "reload" }, emptyCtx);
+  assert.deepEqual(await pending(r2), []);
+  r2.events.get("session_shutdown")({ reason: "quit" }, emptyCtx);
+});

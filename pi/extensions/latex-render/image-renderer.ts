@@ -50,8 +50,11 @@ const CANDIDATE_TEXT_FONTS = [
   "/System/Library/Fonts/Hiragino Sans GB.ttc",
   "/System/Library/Fonts/STHeiti Medium.ttc",
   "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+  "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
+  "/usr/share/fonts/google-noto-serif-cjk-fonts/NotoSerifCJK-Regular.ttc",
   "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
   "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+  "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
   "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
   "C:\\Windows\\Fonts\\msyh.ttc",
   "C:\\Windows\\Fonts\\arial.ttf",
@@ -156,18 +159,20 @@ function loadEngine(): MathJaxEngine | null {
 
       const adaptor = liteAdaptor();
       RegisterHTMLHandler(adaptor);
-      const packages = (AllPackages as string[]).filter((p) => p !== "bussproofs");
-      const tex = new TeX({
-        packages,
-        formatError: (_jax: unknown, err: { message?: string }) => {
-          throw new Error(err?.message || "TeX error");
-        },
-      });
+      const packages = (AllPackages as string[]).filter(
+        (p) => p !== "bussproofs" && p !== "noundefined",
+      );
       const svg = new SVG({ fontCache: "none" });
-      const doc = mathjax.document("", { InputJax: tex, OutputJax: svg });
 
       cachedEngine = {
         texToSvg(latex: string, display: boolean): string {
+          const tex = new TeX({
+            packages,
+            formatError: (_jax: unknown, err: { message?: string }) => {
+              throw new Error(err?.message || "TeX error");
+            },
+          });
+          const doc = mathjax.document("", { InputJax: tex, OutputJax: svg });
           const node = doc.convert(latex, { display });
           const rawSvg = adaptor.innerHTML(node) as string;
           if (!rawSvg || rawSvg.includes("data-mjx-error")) {
@@ -261,7 +266,6 @@ export class LatexImageCache {
   private entries = new Map<string, FormulaRasterEntry>();
   private failedKeys = new Set<string>();
   private totalBytes = 0;
-  public lastError: string | undefined;
 
   get size(): number {
     return this.entries.size;
@@ -275,7 +279,10 @@ export class LatexImageCache {
     this.entries.clear();
     this.failedKeys.clear();
     this.totalBytes = 0;
-    this.lastError = undefined;
+    if (cachedEngine === null) {
+      cachedEngine = undefined;
+      engineError = undefined;
+    }
   }
 
   renderFormula(
@@ -449,8 +456,7 @@ export class LatexImageCache {
 
       this.insert(key, entry);
       return entry;
-    } catch (err) {
-      this.lastError = err instanceof Error ? err.message : String(err);
+    } catch {
       this.markFailed(key);
       return undefined;
     }

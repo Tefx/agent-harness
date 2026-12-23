@@ -909,6 +909,39 @@ function registerMainRole(pi: ExtensionAPI): void {
 
 // ── Side Session Client Runtime ──
 
+const SIDE_DETACHED_SYMBOL = Symbol.for("pi.btw.side-detached");
+const LARVA_GET_RUNTIME_STATE_EVENT = "larva:get-runtime-state:v1";
+
+function getSideDetachedSet(): Set<string> {
+  const host = globalThis as typeof globalThis & { [SIDE_DETACHED_SYMBOL]?: Set<string> };
+  host[SIDE_DETACHED_SYMBOL] ??= new Set();
+  return host[SIDE_DETACHED_SYMBOL];
+}
+
+function resolveEffectiveSidePersona(pi: ExtensionAPI): string {
+  let activePersona: string | undefined;
+  try {
+    const events = (pi as { events?: { emit?: (channel: string, payload: unknown) => void } }).events;
+    if (typeof events?.emit === "function") {
+      const reply: { state?: { activePersona?: unknown; personaId?: unknown; active_persona?: unknown } } = {};
+      events.emit(LARVA_GET_RUNTIME_STATE_EVENT, {
+        reply: (state: unknown) => {
+          if (state && typeof state === "object") {
+            reply.state = state as { activePersona?: unknown; personaId?: unknown; active_persona?: unknown };
+          }
+        },
+      });
+      const candidate = reply.state?.activePersona ?? reply.state?.personaId ?? reply.state?.active_persona;
+      if (typeof candidate === "string" && candidate.trim()) {
+        activePersona = candidate.trim();
+      }
+    }
+  } catch {
+    // Fall back to extension flag / default below.
+  }
+  return activePersona || String(pi.getFlag("larva-persona") || BTW_DEFAULT_PERSONA);
+}
+
 function registerSideRole(pi: ExtensionAPI): void {
   const parentSock = process.env[ENV_PARENT_SOCK]!;
   const attachmentId = process.env[ENV_ATTACHMENT_ID]!;
@@ -916,7 +949,6 @@ function registerSideRole(pi: ExtensionAPI): void {
 
   interface PendingPush {
     resolve: (ack: { ok: boolean; status: PushAckStatus; error?: string }) => void;
-    reject: (error: Error) => void;
     timer: ReturnType<typeof setTimeout>;
   }
 
@@ -965,6 +997,7 @@ function registerSideRole(pi: ExtensionAPI): void {
   const permanentlyDetach = (notifyMessage?: string) => {
     if (detached) return;
     detached = true;
+    getSideDetachedSet().add(sideId);
     clearReconnectTimer();
     clearInitialPromptTimer();
     rejectAllPushes("Detached from main session.");
@@ -1130,7 +1163,7 @@ function registerSideRole(pi: ExtensionAPI): void {
       conn.on("data", feed);
       conn.once("connect", () => {
         const { topic, turnCount } = currentMetrics();
-        const persona = String(pi.getFlag("larva-persona") || BTW_DEFAULT_PERSONA);
+        const persona = resolveEffectiveSidePersona(pi);
         writeNdjson(conn, {
           op: "hello",
           sideId,
@@ -1143,7 +1176,6 @@ function registerSideRole(pi: ExtensionAPI): void {
         });
       });
       conn.on("error", (err) => {
-        if (socket === conn) socket = undefined;
         finish({ ok: false, error: err.message });
       });
       conn.on("close", () => {
@@ -1193,7 +1225,6 @@ function registerSideRole(pi: ExtensionAPI): void {
 
       pendingPushes.set(reqId, {
         resolve: resolvePush,
-        reject: (err) => resolvePush({ ok: false, status: "unknown", error: err.message }),
         timer,
       });
 
@@ -1231,7 +1262,10 @@ function registerSideRole(pi: ExtensionAPI): void {
     const sideStash = getSideReloadStash();
     const stashedContext = sideStash.get(sideId);
     sideStash.delete(sideId);
-    if (!allowedReason || isPersisted) {
+    if (event.reason === "startup") {
+      getSideDetachedSet().delete(sideId);
+    }
+    if (!allowedReason || isPersisted || getSideDetachedSet().has(sideId)) {
       permanentlyDetach();
       return;
     }
@@ -1270,6 +1304,10 @@ function registerSideRole(pi: ExtensionAPI): void {
   });
 
   pi.on("message_end", () => {
+    sendStatusUpdate();
+  });
+
+  pi.on("session_tree", () => {
     sendStatusUpdate();
   });
 
@@ -1328,6 +1366,11 @@ function registerSideRole(pi: ExtensionAPI): void {
                 ? "Pushed conclusion to main session (wake requested)."
                 : "Pushed conclusion to main session.",
           "info",
+        );
+      } else if (ack.status === "unknown") {
+        ctx.ui.notify(
+          `Push outcome unknown (connection interrupted before acknowledgment): ${ack.error ?? "check main session before retrying"}`,
+          "warning",
         );
       } else {
         ctx.ui.notify(`Push failed: ${ack.error ?? ack.status}`, "error");

@@ -13,11 +13,11 @@ from scripts.build import (
     ADAPTER, ENV_REF, desired_assets, npm_package_needs_update, read_json, render,
     resolve_larva_home,
 )
-from scripts.sync_larva import resolve_host_id, resolve_overlay
+from scripts.sync_larva import resolve_host_id, resolve_overlay, resolve_pi_dir
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME = Path.home()
-PI_DIR = Path(os.path.abspath(os.environ.get("PI_CODING_AGENT_DIR") or HOME / ".pi/agent"))
+PI_DIR = resolve_pi_dir(HOME)
 LARVA_DIR = resolve_larva_home(HOME)
 
 
@@ -47,7 +47,9 @@ def _assert_link(link: Path, target: Path) -> None:
 
 def test_installed_pi_rendered_files(expected: Path) -> None:
     for name in ("AGENTS.md", "models.json"):
-        assert _regular(PI_DIR / name).read_bytes() == (expected / name).read_bytes(), name
+        actual_hash = hashlib.sha256(_regular(PI_DIR / name).read_bytes()).hexdigest()
+        expected_hash = hashlib.sha256((expected / name).read_bytes()).hexdigest()
+        assert actual_hash == expected_hash, f"{name} differs from rendered source"
 
 
 def test_native_mcp_matches_managed_servers(expected: Path) -> None:

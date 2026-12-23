@@ -36,6 +36,7 @@ const {
   adaptGoogleThinkingBudgetPayload,
   hasNonEmptyTextOrToolCall,
   needsDiscreteGoogleThinkingLevel,
+  sanitizeGeminiAssistantMessage,
 } = mod;
 
 function buildDefaultCompactionReadyBranch(leafId) {
@@ -1363,4 +1364,17 @@ test("discrete Google thinkingLevel adapter rewrites unnumbered Gemini Helium th
   const { registeredProviders } = setupExtension();
   assert.equal(registeredProviders.get("google-vertex")?.kind, "native");
   assert.equal(registeredProviders.get("google")?.kind, "native");
+});
+
+test("sanitizeGeminiAssistantMessage recognizes native google provider as well as google-vertex", () => {
+  const nativeMsg = {
+    role: "assistant",
+    provider: "google",
+    api: "google-generative-ai",
+    content: [{ type: "text", text: "Answer.\n\n[TIMER_EVENT] {\"id\":\"reminder-1\"}\nuser\nHello" }],
+  };
+  const res = sanitizeGeminiAssistantMessage(nativeMsg);
+  assert.equal(res.changed, true);
+  assert.equal(res.roleLeak, true);
+  assert.equal(res.message.content[0].text, "Answer.");
 });

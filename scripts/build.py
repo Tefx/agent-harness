@@ -25,10 +25,11 @@ if not __package__:
 from scripts.sync_larva import (
     HOST_ID, ROOT, _atomic_replace_file, add_overlay_flags, host_matches, json_bytes,
     load_configuration, merge_mappings, parse_hosts_filter, resolve_host_id,
-    resolve_larva_home, resolve_overlay,
+    resolve_larva_home, resolve_overlay, resolve_pi_dir,
 )
 
-SETTINGS_UNION = frozenset({"packages", "enabledModels", "defaultTools"})
+SETTINGS_UNION = frozenset({"packages", "enabledModels"})
+SETTINGS_ORDERED_UNION = frozenset({"defaultTools"})
 LARVA_UNION = frozenset({"extension_sources", "prefix_rules"})
 ADAPTER = "vectl_plan_mutation_admission.py"
 LARVA_CONFIGS = ("config", "model-map", "model-map.openrouter")
@@ -301,12 +302,41 @@ def _build_mcp(
                 ]
         filtered_servers[name] = srv
     servers = _expand_paths(filtered_servers, home, overlay, pi_dir)
-    vectl = _object(servers.get("vectl"), "vectl")
-    vectl["env"] = {
-        **_object(vectl.get("env", {}), "vectl.env"),
-        **_admission_env(_adapter_bytes(root / "pi/scripts" / ADAPTER), pi_dir / "scripts" / ADAPTER),
-    }
+    if "vectl" in servers:
+        vectl = _object(servers.get("vectl"), "vectl")
+        vectl["env"] = {
+            **_object(vectl.get("env", {}), "vectl.env"),
+            **_admission_env(_adapter_bytes(root / "pi/scripts" / ADAPTER), pi_dir / "scripts" / ADAPTER),
+        }
     return {**merged, "mcpServers": convert_mcp_servers_to_pi(servers)}
+
+
+def _models_has_inline_secrets(models: dict) -> bool:
+    providers = models.get("providers")
+    if not isinstance(providers, dict):
+        return False
+    for provider in providers.values():
+        if isinstance(provider, dict) and isinstance(provider.get("apiKey"), str) and provider["apiKey"].strip():
+            return True
+    return False
+
+
+def _require_durable_checkout(root: Path) -> None:
+    if os.environ.get("HARNESS_ALLOW_EPHEMERAL_INSTALL") == "1":
+        return
+    if not (root / ".git").exists():
+        return
+    resolved = str(root.resolve())
+    git_dir = subprocess.check_output(
+        ["git", "-C", resolved, "rev-parse", "--absolute-git-dir"], text=True
+    ).strip()
+    common_dir = subprocess.check_output(
+        ["git", "-C", resolved, "rev-parse", "--path-format=absolute", "--git-common-dir"], text=True
+    ).strip()
+    if git_dir != common_dir or resolved.startswith(("/tmp/", "/private/tmp/")):
+        raise RuntimeError(
+            "Install requires a durable standalone checkout, not a linked worktree or temporary checkout."
+        )
 
 
 def render(
@@ -326,12 +356,13 @@ def render(
     effective_host_id = host_id if host_id is not None else resolve_host_id(pi_dir)
     policy = load_asset_host_policy(overlay)
     base_settings = merge_mappings(
-        {}, read_json(pi_source / "profile/settings.base.json"), union_keys=SETTINGS_UNION,
+        {}, read_json(pi_source / "profile/settings.base.json"),
+        union_keys=SETTINGS_UNION, ordered_union_keys=SETTINGS_ORDERED_UNION,
     )
     settings = _package_paths(merge_mappings(
         _package_paths(base_settings, home),
         _package_paths(_read_overlay(overlay, "pi/settings.overlay.json"), home),
-        union_keys=SETTINGS_UNION,
+        union_keys=SETTINGS_UNION, ordered_union_keys=SETTINGS_ORDERED_UNION,
     ), home)
     settings = _filter_settings_packages(settings, policy["packages"], home, effective_host_id)
     models = merge_mappings(read_json(pi_source / "profile/models.base.json"),
@@ -350,7 +381,8 @@ def render(
 
     _atomic_replace_file(output / "AGENTS.md", instructions.encode(), 0o644)
     _write_json(output / "settings.base.merged.json", settings)
-    _write_json(output / "models.json", models, 0o644)
+    models_mode = 0o600 if _models_has_inline_secrets(models) else 0o644
+    _write_json(output / "models.json", models, models_mode)
     _write_json(output / "mcp.json", mcp)
     for name, value in larva.items():
         _write_json(output / "larva" / f"{name}.json", value, 0o644)
@@ -587,13 +619,16 @@ def install(root: Path, overlay: Path | None, home: Path, pi_dir: Path, output: 
     for dest in (trust, onboarding):
         if dest.is_symlink():
             _write_json(dest, read_json(dest, optional=True))
-    for name in ("AGENTS.md", "models.json"):
-        _atomic_replace_file(pi_dir / name, (output / name).read_bytes(), 0o644)
+    _atomic_replace_file(pi_dir / "AGENTS.md", (output / "AGENTS.md").read_bytes(), 0o644)
+    models_mode = 0o600 if _models_has_inline_secrets(read_json(output / "models.json")) else 0o644
+    _atomic_replace_file(pi_dir / "models.json", (output / "models.json").read_bytes(), models_mode)
     for name in (*LARVA_CONFIGS, "model-map.codex"):
         filename = f"{name}.json"
         _atomic_replace_file(larva / filename, (output / "larva" / filename).read_bytes(), 0o644)
     scripts = root / "pi/scripts"
-    install_vectl_plan_admission_adapter(scripts / ADAPTER, pi_dir / "scripts" / ADAPTER, output / "mcp.json")
+    rendered_mcp = read_json(output / "mcp.json")
+    if "vectl" in _object(rendered_mcp.get("mcpServers", {}), "mcpServers"):
+        install_vectl_plan_admission_adapter(scripts / ADAPTER, pi_dir / "scripts" / ADAPTER, output / "mcp.json")
     validator = "review_report_validator.py"
     _atomic_replace_file(pi_dir / "scripts" / validator, (scripts / validator).read_bytes(), 0o755)
     manifest: dict[str, Any] = {}
@@ -601,7 +636,7 @@ def install(root: Path, overlay: Path | None, home: Path, pi_dir: Path, output: 
     for name, directory in paths.items():
         manifest[name] = _reconcile_links(directory, active[name], previous_links[name], roots, home,
                                           first_install=first_install, verbose=verbose)
-    manifest["mcp_servers"] = sorted(read_json(output / "mcp.json")["mcpServers"])
+    manifest["mcp_servers"] = sorted(rendered_mcp["mcpServers"])
     manifest["settings_keys"] = sorted(read_json(output / "settings.base.merged.json"))
     _write_json(manifest_path, manifest)
     print(f"Installed Pi configuration ({count} managed MCP servers)")
@@ -631,7 +666,9 @@ def main() -> None:
             print(overlay or "")
             return
         home = Path.home()
-        pi_dir = Path(os.path.abspath(Path(os.environ.get("PI_CODING_AGENT_DIR") or home / ".pi/agent")))
+        pi_dir = resolve_pi_dir(home)
+        if args.install:
+            _require_durable_checkout(ROOT)
         output = render(ROOT, overlay, home, pi_dir)
         print(f"Built {output} ({'overlay' if overlay else 'Public Core'})")
         if args.install:

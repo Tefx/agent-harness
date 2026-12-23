@@ -1109,4 +1109,69 @@ def test_post_gate_mechanical_packaging_refresh_and_doc_sync_do_not_double_count
     assert "repair step count (25) exceeds runaway safety ceiling (24)" in verdict_cap["reason"]
 
 
+def test_admission_canonicalizes_paths_normalizes_vectl_defaults_and_blocks_gate_wipe(
+    tmp_path: Path,
+) -> None:
+    def _desc_with_path(path: str) -> str:
+        return f"{_description()}allowed_paths: [{path}]\n"
+
+    # 1. Canonical path collision: src/shared.py vs src//shared.py
+    base_col = {
+        "project": "demo",
+        "phases": [
+            {
+                "id": "p",
+                "status": "active",
+                "steps": [
+                    {"id": "p.a", "status": "pending", "agent": "software-engineer", "description": _desc_with_path("src/shared.py")},
+                    {"id": "p.b", "status": "pending", "agent": "software-engineer", "description": _desc_with_path("src//shared.py")},
+                ],
+            }
+        ],
+    }
+    _, v_col, _, _, _ = _run_adapter(tmp_path, {"project": "demo", "phases": []}, base_col)
+    assert v_col["decision"] == "reject"
+    assert "src/shared.py" in v_col["reason"]
+
+    # 2. Vectl serializer dropping empty verification/affinity_override/reviewer does not fail history check
+    base_hist = {
+        "project": "demo",
+        "phases": [
+            {
+                "id": "p",
+                "status": "active",
+                "steps": [
+                    {
+                        "id": "p.done1",
+                        "status": "done",
+                        "agent": "software-engineer",
+                        "verification": "",
+                        "affinity_override": False,
+                        "rejection_history": [{"reason": "r", "reviewer": ""}],
+                        "description": _desc_with_path("src/a.py"),
+                    },
+                    {"id": "p.gate", "status": "pending", "agent": "gate-reviewer", "description": "step_type: gate\nrepo_change_policy: no_repo_change\n"},
+                    {"id": "p.fix1", "status": "done", "agent": "software-engineer", "depends_on": ["p.done1"], "description": _desc_with_path("src/b.py")},
+                    {"id": "p.next", "status": "pending", "agent": "software-engineer", "description": _desc_with_path("src/c.py")},
+                ],
+            }
+        ],
+    }
+    cand_ser = yaml.safe_load(yaml.safe_dump(base_hist))
+    cand_ser["phases"][0]["steps"][0].pop("verification")
+    cand_ser["phases"][0]["steps"][0].pop("affinity_override")
+    cand_ser["phases"][0]["steps"][0]["rejection_history"] = [{"reason": "r"}]
+    cand_ser["phases"][0]["steps"][3]["description"] = _desc_with_path("src/d.py")
+    _, v_ser, _, _, _ = _run_adapter(tmp_path, base_hist, cand_ser)
+    assert v_ser["decision"] == "approve"
+
+    # 3. Removing the last gate after completed post-gate repairs is rejected
+    cand_no_gate = yaml.safe_load(yaml.safe_dump(base_hist))
+    cand_no_gate["phases"][0]["steps"] = [s for s in cand_no_gate["phases"][0]["steps"] if s["id"] != "p.gate"]
+    _, v_nogate, _, _, _ = _run_adapter(tmp_path, base_hist, cand_no_gate)
+    assert v_nogate["decision"] == "reject"
+    assert "cannot remove its last gate step" in v_nogate["reason"]
+
+
+
 

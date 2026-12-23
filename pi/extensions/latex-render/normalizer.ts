@@ -476,7 +476,7 @@ export function extractLatexMacros(
       kind === "DeclareMathOperator"
         ? `\\operatorname{${bodyArg.content}}`
         : bodyArg.content;
-    if (kind !== "providecommand" || !(macroName in targetMacros)) {
+    if (kind !== "providecommand" || !Object.hasOwn(targetMacros, macroName)) {
       targetMacros[macroName] = { numArgs, body };
     }
     i = bodyArg.endIndex;
@@ -487,6 +487,30 @@ export function extractLatexMacros(
 }
 
 const MAX_MACRO_EXPANSION_CHARS = 65_536;
+
+function substituteMacroParams(body: string, args: string[], remainingBudget: number): string | undefined {
+  let out = "";
+  let i = 0;
+  while (i < body.length) {
+    if (body[i] === "#" && i + 1 < body.length && body[i + 1]! >= "1" && body[i + 1]! <= "9") {
+      const idx = Number(body[i + 1]!) - 1;
+      if (idx < args.length) {
+        const arg = args[idx]!;
+        const needsSpace =
+          /\\[A-Za-z]+$/.test(out) && arg.length > 0 && /^[A-Za-z]/.test(arg);
+        const addLen = arg.length + (needsSpace ? 1 : 0);
+        if (out.length + addLen > remainingBudget) return undefined;
+        out += needsSpace ? ` ${arg}` : arg;
+        i += 2;
+        continue;
+      }
+    }
+    if (out.length + 1 > remainingBudget) return undefined;
+    out += body[i]!;
+    i++;
+  }
+  return out;
+}
 
 export function expandLatexMacros(source: string, macros: MacroMap): string {
   if (Object.keys(macros).length === 0) return source;
@@ -510,7 +534,7 @@ export function expandLatexMacros(source: string, macros: MacroMap): string {
         continue;
       }
       const name = m[1];
-      const def = macros[name];
+      const def = Object.hasOwn(macros, name) ? macros[name] : undefined;
       if (!def) {
         next += m[0];
         i += m[0].length;
@@ -533,11 +557,8 @@ export function expandLatexMacros(source: string, macros: MacroMap): string {
         i += m[0].length;
         continue;
       }
-      let expanded = def.body;
-      for (let a = 0; a < args.length; a++) {
-        expanded = expanded.replaceAll(`#${a + 1}`, args[a]!);
-      }
-      if (next.length + expanded.length > maxChars) {
+      const expanded = substituteMacroParams(def.body, args, maxChars - next.length);
+      if (expanded === undefined) {
         overflowed = true;
         break;
       }
@@ -674,7 +695,22 @@ export function promoteStandaloneEnvironments(markdown: string): string {
 }
 
 function mapAlphabet(text: string, table: Record<string, string>): string {
-  return Array.from(text, (ch) => table[ch] ?? ch).join("");
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === "\\") {
+      const m = /^\\(?:[A-Za-z]+|.)/.exec(text.slice(i));
+      if (m) {
+        out += m[0];
+        i += m[0].length;
+        continue;
+      }
+    }
+    const ch = text[i]!;
+    out += Object.hasOwn(table, ch) ? table[ch]! : ch;
+    i++;
+  }
+  return out;
 }
 
 /**
@@ -766,8 +802,7 @@ export function normalizeLatexForPi(
   tex = tex.replace(/\\([A-Za-z]+)(?![A-Za-z])/g, (full, cmd: string) => {
     if (IGNORED_ZERO_ARG_COMMANDS.has(cmd)) return "";
     if (cmd === "iid") return "\\overset{\\mathrm{i.i.d.}}{\\sim}";
-    const sym = EXTRA_SYMBOLS[cmd];
-    return sym !== undefined ? sym : full;
+    return Object.hasOwn(EXTRA_SYMBOLS, cmd) ? EXTRA_SYMBOLS[cmd]! : full;
   });
 
   // Clean up \kern, \mkern, \mskip, \hskip dimension arguments
@@ -814,14 +849,10 @@ function replaceCommandWithOneArg(
       i = arg.endIndex;
       changed = true;
     }
-    current = nextOrStop(current, out, changed);
+    current = out;
     if (!changed) break;
   }
   return current;
-}
-
-function nextOrStop(_prev: string, next: string, _changed: boolean): string {
-  return next;
 }
 
 function replaceTextcolor(source: string): string {
@@ -862,7 +893,7 @@ function replaceExtensibleArrows(source: string): string {
       continue;
     }
     const m = /^\\([A-Za-z]+)(?![A-Za-z])/.exec(source.slice(i));
-    const baseArrow = m?.[1] ? EXTENSIBLE_ARROWS[m[1]] : undefined;
+    const baseArrow = m?.[1] && Object.hasOwn(EXTENSIBLE_ARROWS, m[1]) ? EXTENSIBLE_ARROWS[m[1]] : undefined;
     if (!m || !baseArrow) {
       out += source[i];
       i++;

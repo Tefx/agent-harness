@@ -894,3 +894,21 @@ def test_externally_managed_persona_without_policy_overrides_not_mutated_by_prun
     assert installed_ext.read_bytes() == ext_bytes
     assert not (larva_home / "personas" / "owner-only-ext.json").exists()
 
+
+def test_tool_policy_supports_mixed_case_mcp_names_and_rejects_nunc_wildcard_deny(tmp_path: Path, monkeypatch) -> None:
+    parsed_allow = module._tool_policy({"allow": ["read", "mcp__docs__readFile"]}, "mixed-allow")
+    assert parsed_allow == {"allow": ["read", "mcp__docs__readFile"]}
+    parsed_deny = module._tool_policy({"deny": ["mcp__docs__writeFile"]}, "mixed-deny")
+    assert module.pi_runtime_policy(parsed_deny) == {"deny": ["mcp__docs__writeFile"]}
+
+    with pytest.raises(ValueError, match="Nunc memory"):
+        module.pi_runtime_policy(module._tool_policy({"deny": ["nunc_memory_*"]}, "bad-deny"))
+
+    with pytest.raises(ValueError, match="Invalid"):
+        module._identifier("a" * 129, "persona ID")
+
+    fake_home = tmp_path / "home"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", "~/custom-pi")
+    assert module.resolve_pi_dir(fake_home) == Path(os.path.abspath(fake_home / "custom-pi"))
+
+

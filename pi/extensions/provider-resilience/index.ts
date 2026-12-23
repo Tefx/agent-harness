@@ -380,16 +380,23 @@ export function stripGeminiTurnMarkerLeakText(
   return { text: current, changed, roleLeak };
 }
 
+function isGoogleGeminiMessage(msg: AssistantMessageLike | undefined): boolean {
+  if (!msg || msg.role !== "assistant") return false;
+  const api = typeof (msg as { api?: unknown }).api === "string" ? (msg as { api?: string }).api : undefined;
+  return (
+    msg.provider === "google-vertex" ||
+    msg.provider === "google" ||
+    msg.provider === "google-generative-ai" ||
+    msg.provider === "google-gemini-cli" ||
+    api === "google-generative-ai" ||
+    api === "google-vertex"
+  );
+}
+
 export function sanitizeGeminiAssistantMessage<T extends AssistantMessageLike>(
   msg: T,
 ): { message: T; changed: boolean; roleLeak: boolean } {
-  if (
-    !msg ||
-    msg.role !== "assistant" ||
-    (msg.provider !== "google-vertex" &&
-      msg.provider !== "google-generative-ai" &&
-      msg.provider !== "google-gemini-cli")
-  ) {
+  if (!isGoogleGeminiMessage(msg)) {
     return { message: msg, changed: false, roleLeak: false };
   }
   if (typeof msg.content === "string") {
@@ -951,11 +958,7 @@ export default function providerResilienceExtension(
       return;
     }
 
-    if (
-      msg.provider === "google-vertex" ||
-      msg.provider === "google-generative-ai" ||
-      msg.provider === "google-gemini-cli"
-    ) {
+    if (isGoogleGeminiMessage(msg)) {
       const { message: effectiveMsg, changed: effectiveChanged, roleLeak } = sanitizeGeminiAssistantMessage(msg);
 
       if (roleLeak && (msg.stopReason === "stop" || msg.stopReason === "toolUse")) {

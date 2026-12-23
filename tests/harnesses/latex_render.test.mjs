@@ -384,6 +384,41 @@ test("renders display math as Kitty images in hybrid mode and inline virtual ima
     await ext.commands.get("latex").handler("off", ext.ctx);
     const offLines = sameComp.render(100).join("\n");
     assert.doesNotMatch(offLines, /\x1b_G/);
+
+    // 7. Isolated MathJax state (\def does not leak across replies) and unknown \iid falls back to Unicode.
+    await ext.commands.get("latex").handler("image", ext.ctx);
+    const defComp = new AssistantMessageComponent(
+      { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "$$\\def\\leaked{A}\\leaked$$" }] },
+      false,
+      getMarkdownTheme(),
+      "Thinking...",
+      1,
+      ext.transformers,
+    );
+    assert.ok(defComp.render(80).join("\n").includes("\x1b_G"));
+
+    const afterDefComp = new AssistantMessageComponent(
+      { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "$$\\leaked$$" }] },
+      false,
+      getMarkdownTheme(),
+      "Thinking...",
+      1,
+      ext.transformers,
+    );
+    const afterDefLines = afterDefComp.render(80).join("\n");
+    assert.doesNotMatch(afterDefLines, /\x1b_G/, "MathJax \\def state must not leak into subsequent formulas");
+
+    const iidComp = new AssistantMessageComponent(
+      { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "$X_i \\iid \\mathcal{N}(0,1)$" }] },
+      false,
+      getMarkdownTheme(),
+      "Thinking...",
+      1,
+      ext.transformers,
+    );
+    const iidLines = iidComp.render(80).join("\n");
+    assert.doesNotMatch(iidLines, /\x1b_G/, "Unknown \\iid should fall back to Unicode instead of red-glyph image");
+    assert.match(stripTerminalSequences(iidLines), /i\.i\.d\.|∼/);
   } finally {
     if (prevTerm === undefined) delete process.env.TERM_PROGRAM;
     else process.env.TERM_PROGRAM = prevTerm;
@@ -423,6 +458,29 @@ test("preserves literal marker text, indented code blocks, providecommand semant
     assert.match(plain, /macro ℝ/);
     assert.doesNotMatch(plain, /macro ℤ/);
     assert.match(plain, /indented code: \$\\mathcal\{L\}\(\\theta\)\$ stays verbatim/);
+
+    // Own-key macro lookup (\constructor), single-pass token boundaries (\dd{x}, #2 inside #1),
+    // alphabet commands (\mathbb{R\setminus Q}), and Markdown link URL preservation.
+    const edgeMd = [
+      "\\newcommand{\\dd}[1]{\\partial#1}",
+      "\\newcommand{\\pair}[2]{#1+#2}",
+      "Safe $\\constructor$, derivative $\\dd{x}$, pair $\\pair{\\text{\\#2}}{y}$, set $\\mathbb{R\\setminus Q}$, and [doc](https://example.com/$x$/$$y$$).",
+    ].join("\n");
+    const edgeComp = new AssistantMessageComponent(
+      { role: "assistant", stopReason: "stop", content: [{ type: "text", text: edgeMd }] },
+      false,
+      getMarkdownTheme(),
+      "Thinking...",
+      1,
+      ext.transformers,
+    );
+    const edgeRaw = edgeComp.render(120).join("\n");
+    const edgePlain = stripTerminalSequences(edgeRaw);
+    assert.match(edgePlain, /∂\s*x/);
+    assert.doesNotMatch(edgePlain, /\\partialx/);
+    assert.match(edgePlain, /#2\+y/);
+    assert.match(edgePlain, /ℝ.*ℚ/);
+    assert.ok(edgeRaw.includes("https://example.com/$x$/$$y$$"), "Markdown link destination must remain intact");
   } finally {
     ext.events.get("session_shutdown")?.({ reason: "test" });
   }

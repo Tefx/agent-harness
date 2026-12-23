@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from fnmatch import fnmatchcase
 import json
 import os
 import re
@@ -26,9 +27,10 @@ from pi.scripts.vectl_plan_mutation_admission import (  # noqa: E402
 )
 
 PERSONA_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+MAX_PERSONA_ID_LEN = 128
 HOST_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
 MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]*(?:/[a-zA-Z0-9][a-zA-Z0-9._:+@-]*)+")
-MCP_ALLOW_TOOL = re.compile(r"mcp__[a-z0-9][a-z0-9_-]*__[a-z0-9][a-z0-9_.-]*(?:\*)?")
+MCP_ALLOW_TOOL = re.compile(r"mcp__[A-Za-z0-9][A-Za-z0-9_-]*__[A-Za-z0-9][A-Za-z0-9_.-]*(?:\*)?")
 THINKING_LEVELS = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
 READ_TOOLS = {"read", "glob", "find", "grep", "ls"}
 FILESYSTEM_WRITE_TOOLS = {"apply_patch", "edit", "multiedit", "write"}
@@ -61,7 +63,9 @@ def resolve_overlay(root: Path, overlay: Path | None, no_overlay: bool) -> Path 
 
 
 def merge_mappings(base: dict, overlay: dict, *, path: tuple[str, ...] = (),
-                   union_keys: frozenset[str] = frozenset(), models_by_id: bool = False) -> dict:
+                   union_keys: frozenset[str] = frozenset(),
+                   ordered_union_keys: frozenset[str] = frozenset(),
+                   models_by_id: bool = False) -> dict:
     """Merge mappings without mutating either source; control markers are not emitted."""
     result = {} if overlay.get("_replace") is True else dict(base)
     for key, value in overlay.items():
@@ -75,8 +79,17 @@ def merge_mappings(base: dict, overlay: dict, *, path: tuple[str, ...] = (),
             else:
                 result[key] = merge_mappings(
                     previous if isinstance(previous, dict) else {}, value,
-                    path=current_path, union_keys=union_keys, models_by_id=models_by_id,
+                    path=current_path, union_keys=union_keys,
+                    ordered_union_keys=ordered_union_keys, models_by_id=models_by_id,
                 )
+        elif isinstance(value, list) and key in ordered_union_keys:
+            combined = [*(previous if isinstance(previous, list) else []), *value]
+            deduped: list[Any] = []
+            for entry in combined:
+                if entry in deduped:
+                    deduped.remove(entry)
+                deduped.append(entry)
+            result[key] = deduped
         elif isinstance(value, list) and key in union_keys:
             combined = [*(previous if isinstance(previous, list) else []), *value]
             result[key] = []
@@ -132,7 +145,7 @@ def _merged_yaml(root: Path, overlay: Path | None, name: str) -> dict:
 
 
 def _identifier(value: Any, label: str) -> str:
-    if not isinstance(value, str) or not PERSONA_ID.fullmatch(value):
+    if not isinstance(value, str) or len(value) > MAX_PERSONA_ID_LEN or not PERSONA_ID.fullmatch(value):
         raise ValueError(f"Invalid {label}: {value!r}")
     return value
 
@@ -179,9 +192,26 @@ def resolve_larva_home(home: Path | None = None) -> Path:
     return path
 
 
+def resolve_pi_dir(home: Path | None = None) -> Path:
+    base_home = home if home is not None else Path.home()
+    raw = os.environ.get("PI_CODING_AGENT_DIR")
+    if raw:
+        expanded = Path(base_home / raw[2:]) if raw.startswith("~/") else Path(raw).expanduser()
+        return Path(os.path.abspath(expanded))
+    return Path(os.path.abspath(base_home / ".pi/agent"))
+
+
 def managed_personas_path(larva_home: Path | None = None) -> Path:
     base = larva_home if larva_home is not None else resolve_larva_home()
     return base / ".managed-personas.json"
+
+
+def _is_valid_tool_entry(name: Any) -> bool:
+    if not isinstance(name, str) or not name or name != name.strip():
+        return False
+    if name.startswith("mcp__"):
+        return bool(MCP_ALLOW_TOOL.fullmatch(name))
+    return name == name.lower()
 
 
 def _tool_policy(value: Any, label: str) -> dict[str, list[str]]:
@@ -189,9 +219,7 @@ def _tool_policy(value: Any, label: str) -> dict[str, list[str]]:
     if set(policy) not in ({"allow"}, {"deny"}):
         raise ValueError(f"{label} must declare exactly one of allow or deny")
     mode, tools = next(iter(policy.items()))
-    if not isinstance(tools, list) or not tools or not all(
-        isinstance(name, str) and name and name == name.strip().lower() for name in tools
-    ):
+    if not isinstance(tools, list) or not tools or not all(_is_valid_tool_entry(name) for name in tools):
         raise ValueError(f"{label}.{mode} must be a non-empty list of tool names")
     if mode == "allow":
         unsupported = sorted(
@@ -212,10 +240,13 @@ def pi_runtime_policy(policy: dict[str, list[str]]) -> dict[str, list[str]]:
             else ("codemode", "tool_search", *NUNC_MEMORY_TOOLS)
         )
         return {"allow": list(dict.fromkeys([*policy["allow"], *injected]))}
-    deny = [name for name in policy["deny"] if name not in NUNC_MEMORY_TOOLS]
-    for i, name in enumerate(deny):
-        if name.startswith("vectl_"):
-            deny[i] = f"mcp__vectl__{name[len('vectl_'):]}"
+    deny: list[str] = []
+    for name in policy["deny"]:
+        if name in NUNC_MEMORY_TOOLS:
+            continue
+        if any(fnmatchcase(mem_tool, name) for mem_tool in NUNC_MEMORY_TOOLS):
+            raise ValueError(f"tools.deny pattern {name!r} would block required Nunc memory tools")
+        deny.append(f"mcp__vectl__{name[len('vectl_'):]}" if name.startswith("vectl_") else name)
     return {"deny": list(dict.fromkeys(deny))}
 
 
@@ -320,13 +351,16 @@ def load_configuration(
         spawn = frontmatter.get("can_spawn")
         if not isinstance(description, str) or not description.strip() or not isinstance(spawn, bool):
             raise ValueError(f"{name}.md requires a description and boolean can_spawn")
+        prompt_body = remainder.strip()
+        if not prompt_body:
+            raise ValueError(f"{name}.md requires a non-empty prompt body")
         policy = _tool_policy(frontmatter.get("tools"), name)
         persona_thinking = _level(config.get("thinking", default), ident)
         runtime_tools = pi_runtime_policy(policy)
         active[ident] = Persona(ident, variant, {
             "id": ident,
             "description": description.strip(),
-            "prompt": remainder.strip(),
+            "prompt": prompt_body,
             "model": model_id,
             "thinking": persona_thinking,
             "can_spawn": spawn,
@@ -404,7 +438,7 @@ def _larva_command() -> list[str]:
         ):
             raise ValueError("LARVA_CLI_ARGV_JSON must be a non-empty JSON string array")
         return command
-    pi_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi/agent")
+    pi_dir = resolve_pi_dir()
     cli = pi_dir / "npm/node_modules/pi-larva/dist/cli.mjs"
     if cli.is_file():
         return ["node", str(cli)]
@@ -541,7 +575,7 @@ def main() -> None:
     try:
         overlay = resolve_overlay(ROOT, args.overlay, args.no_overlay)
         home = Path.home()
-        pi_dir = Path(os.path.abspath(Path(os.environ.get("PI_CODING_AGENT_DIR") or home / ".pi/agent")))
+        pi_dir = resolve_pi_dir(home)
         host_id = args.host_id if args.host_id is not None else resolve_host_id(pi_dir)
         config = load_configuration(ROOT, overlay, host_id=host_id)
         policy_dir = args.write_policies or args.check_policies
