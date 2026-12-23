@@ -1,4 +1,4 @@
-// Run: uv run pytest tests/test_btw_extension.py
+// Run: uv run pytest tests/test_extensions_harnesses.py -k btw
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

@@ -1,6 +1,5 @@
 ---
 description: General-purpose execution, research, and coordination agent for cross-cutting tasks or direct user sessions when a narrower domain specialist is not required.
-scope: all
 can_spawn: true
 tools:
   deny:

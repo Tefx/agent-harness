@@ -2,7 +2,6 @@
 description: Highest-authority technical escalation and cross-system engineering specialist
   for hard architectural deadlocks, multi-subsystem root-cause diagnosis, and decisive
   implementation recovery.
-scope: all
 variant: escalation
 can_spawn: true
 tools:

@@ -3,7 +3,6 @@ description: Embedded firmware and hardware-interface specialist for MCU/RTOS/ba
   systems (ESP-IDF, STM32, Zephyr, C/C++/Rust), DMA/ISR/queues, peripheral buses
   (I2S/I2C/SPI/UART/BLE/USB), non-interruptible flash/OTA windows, and hardware-safe
   verification.
-scope: all
 variant: hardware-bounded
 can_spawn: true
 tools:

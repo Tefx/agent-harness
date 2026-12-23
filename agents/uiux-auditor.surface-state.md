@@ -1,6 +1,5 @@
 ---
 description: Read-only DESIGN.md contract and multimodal rendered UI/UX verifier that reports caller-bound design-token, accessibility, surface-state, and visual conformance through verifier.report.v2.
-scope: all
 variant: surface-state
 can_spawn: false
 tools:

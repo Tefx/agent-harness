@@ -1,6 +1,5 @@
 ---
 description: Judgment-led Vectl orchestrator with bounded context acquisition, preserved acceptance evidence, causal subagent supervision, and direct Plan execution without step-internal review loops or quota-wrapper overhead.
-scope: all
 variant: causal-supervision
 can_spawn: true
 tools:

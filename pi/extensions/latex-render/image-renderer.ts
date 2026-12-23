@@ -121,9 +121,7 @@ function candidatePackageRoots(): string[] {
   }
   const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
   roots.push(join(agentDir, "cache", "latex-render-deps", "package.json"));
-  roots.push(join(homedir(), ".pi", "agent", "cache", "latex-render-deps", "package.json"));
   roots.push(join(agentDir, "npm", "package.json"));
-  roots.push(join(homedir(), ".pi", "agent", "npm", "package.json"));
   return roots;
 }
 

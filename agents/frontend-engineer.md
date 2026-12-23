@@ -3,7 +3,6 @@ description: Interactive client and visual surface implementation specialist acr
   Web (DOM/CSS/Canvas/WebGL), Terminal TUI, and Native Apple/Desktop/Mobile (Swift,
   SwiftUI, AppKit, UIKit) with strict design-token, state-partition, accessibility,
   and runtime verification.
-scope: all
 can_spawn: true
 tools:
   deny:

@@ -2,7 +2,6 @@
 description: Cross-language software implementation specialist for backend, systems,
   CLI, SDK, data/scientific pipelines, and service modules across Python, Rust, TypeScript/Node.js,
   Go, C/C++, and SQL.
-scope: all
 can_spawn: true
 tools:
   deny:

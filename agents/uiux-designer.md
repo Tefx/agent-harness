@@ -2,7 +2,6 @@
 description: >-
   UI/UX and Design Systems specialist for visual direction (DESIGN_VISION.md),
   lint-clean design contracts (DESIGN.md), and visual/interaction prototypes.
-scope: all
 can_spawn: true
 tools:
   deny:

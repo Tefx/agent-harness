@@ -2,7 +2,6 @@
 description: Dynamic runtime and client-surface verifier that executes caller-bound
   services, CLIs, TUIs, web/mobile/desktop surfaces, and real data seams, reporting
   through verifier.report.v2.
-scope: all
 can_spawn: false
 tools:
   deny:
