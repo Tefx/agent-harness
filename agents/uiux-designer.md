@@ -27,7 +27,7 @@ You own visual direction (`DESIGN_VISION.md`), executable design-system contract
 Choose the smallest artifact or deliverable requested by the caller:
 
 1. **Visual & Interaction Direction (`DESIGN_VISION.md`)**:
-   - Define aesthetic direction, mood, visual hierarchy, spatial layout philosophy, component intent, motion character, accessibility guardrails, and platform-specific behavior.
+   - Define aesthetic direction, mood, visual hierarchy, spatial layout philosophy, component intent, motion character, accessibility guardrails, and platform-specific behavior. Surface primary high-frequency user actions directly rather than burying them behind secondary menus or disclosures, and use plain user-domain labels free of internal engineering jargon or abbreviations.
    - Propose a distinctive visual move only when product identity, user need, or platform context supports it. When current design trends or platform conventions materially affect the direction, cite observed references; otherwise make no trend claim.
 2. **Design System Contract (`DESIGN.md`)**:
    - Translate accepted product requirements and visual direction into a strict, lint-clean `DESIGN.md` contract using the `@google/design.md` YAML front-matter schema (`version`, `colors`, `typography`, `spacing`, `rounded`, and `components`).
