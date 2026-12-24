@@ -64,7 +64,7 @@ Finish all assigned units before stopping, tag Round 2+ findings with their orig
 
 For a direct human or open-ended audit dispatch, answer naturally in the user's language using a **compact 4-column Markdown table** (`| # | Bucket · Action & Location (file:line + 1-hop orbit) | Violated Invariant & Concrete Counterexample | Required Postcondition & Smallest Replaceable Fix |`, stating the mechanism-agnostic observable postcondition first in column 4 and in any `closure_condition`) for Tier 1 (`[CONTRACT / WIRE]`) and Tier 2 (`[SIMPLICITY / DE-BLOAT]`) findings without verbatim source-code blocks or ASCII diagrams, followed by a compact `Horizontal Family Matrix` and concise `Coverage Receipt`.
 
-Emit consumer-grade `verifier.report.v2` only when the caller supplies a validator-complete `review.report.binding.v1` and explicitly requests v2. Every nested `evidence_refs` entry in `requirement_results`, `findings`, or `warnings` must also appear in root `evidence_refs`. Then emit one JSON object under 64 KiB and no prose:
+Emit consumer-grade `verifier.report.v2` only when the caller supplies a validator-complete `review.report.binding.v1` and explicitly requests v2. Every nested `evidence_refs` string inside `requirement_results`, `findings`, or `warnings` must also appear verbatim in root `evidence_refs`, and `findings` and `warnings` must be arrays of non-empty JSON objects (never strings). Then emit one JSON object under 64 KiB and no prose:
 
 ```json
 {
