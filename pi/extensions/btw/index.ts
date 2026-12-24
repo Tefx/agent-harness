@@ -97,7 +97,7 @@ function unlinkQuiet(path: string | undefined): void {
 
 // ── Main Session Hub Runtime ──
 
-function registerMainRole(pi: ExtensionAPI): void {
+function registerMainRole(pi: ExtensionAPI, reservationTtlMs: number): void {
   interface LiveSide {
     sideId: string;
     socket: Socket;
@@ -130,6 +130,7 @@ function registerMainRole(pi: ExtensionAPI): void {
     content: string;
     wake: boolean;
     attachmentId: string;
+    dedupKey?: string;
   }
 
   let sessionActive = false;
@@ -185,8 +186,16 @@ function registerMainRole(pi: ExtensionAPI): void {
     return true;
   };
 
-  const deliverHandoffNow = (item: QueuedPush): void => {
-    if (!sessionActive || item.attachmentId !== attachmentId) return;
+  const notifyBestEffort = (message: string, level: "info" | "warning" | "error"): void => {
+    try {
+      currentCtx?.ui?.notify?.(message, level);
+    } catch {
+      // UI notification errors must never invert already-committed handoff/timer state.
+    }
+  };
+
+  const deliverHandoffNow = (item: QueuedPush): boolean => {
+    if (!sessionActive || item.attachmentId !== attachmentId) return false;
     const title = item.title?.trim() || `Side ${item.sideId.slice(0, 8)}`;
     const content = `[BTW · ${title}]\n\n${item.content}`;
     const details = { sideId: item.sideId, title, wake: item.wake };
@@ -201,17 +210,29 @@ function registerMainRole(pi: ExtensionAPI): void {
         { triggerTurn: false },
       );
     }
-    currentCtx?.ui?.notify?.(
+    notifyBestEffort(
       item.wake ? `Received side-chat handoff (wake): ${title}` : `Received side-chat handoff: ${title}`,
       "info",
     );
+    return true;
   };
 
   const flushCompactionQueue = (): void => {
     if (!sessionActive || isCompacting || compactionQueue.length === 0) return;
     const batch = compactionQueue.splice(0, compactionQueue.length);
     for (const item of batch) {
-      deliverHandoffNow(item);
+      try {
+        if (!deliverHandoffNow(item)) {
+          if (item.dedupKey) dedupRing.delete(item.dedupKey);
+          notifyBestEffort(`Dropped queued side-chat handoff from ${item.sideId} (session changed).`, "warning");
+        }
+      } catch (err) {
+        if (item.dedupKey) dedupRing.delete(item.dedupKey);
+        notifyBestEffort(
+          `Failed to deliver queued side-chat handoff from ${item.sideId}: ${err instanceof Error ? err.message : String(err)}`,
+          "warning",
+        );
+      }
     }
   };
 
@@ -387,7 +408,7 @@ function registerMainRole(pi: ExtensionAPI): void {
         return;
       }
 
-      const item: QueuedPush = { sideId, title, content, wake, attachmentId };
+      const item: QueuedPush = { sideId, title, content, wake, attachmentId, dedupKey };
       if (isCompacting) {
         if (compactionQueue.length >= MAX_COMPACTION_QUEUE) {
           dedupRing.delete(dedupKey);
@@ -400,9 +421,20 @@ function registerMainRole(pi: ExtensionAPI): void {
       }
 
       try {
-        deliverHandoffNow(item);
+        if (!deliverHandoffNow(item)) {
+          dedupRing.delete(dedupKey);
+          writeNdjson(socket, {
+            op: "push_ack",
+            reqId,
+            ok: false,
+            status: "rejected",
+            error: "Main session is not active for this attachment.",
+          });
+          return;
+        }
         writeNdjson(socket, { op: "push_ack", reqId, ok: true, status: "accepted" });
       } catch (err) {
+        dedupRing.delete(dedupKey);
         writeNdjson(socket, {
           op: "push_ack",
           reqId,
@@ -557,7 +589,12 @@ function registerMainRole(pi: ExtensionAPI): void {
   const openSideChat = async (
     ctx: ExtensionContext,
     opts: { prompt?: string; context?: string; persona?: string; focus: boolean },
-  ): Promise<{ ok: boolean; sideId?: string; status: "opened" | "launch_unconfirmed" | "rejected"; message: string }> => {
+  ): Promise<{
+    ok: boolean;
+    sideId?: string;
+    status: "opened" | "launching" | "launch_unconfirmed" | "rejected";
+    message: string;
+  }> => {
     if (ctx.mode !== "tui") {
       return { ok: false, status: "rejected", message: "/btw requires interactive TUI mode." };
     }
@@ -585,11 +622,32 @@ function registerMainRole(pi: ExtensionAPI): void {
       };
     }
 
+    if (!sessionActive) {
+      return { ok: false, status: "rejected", message: "Main session is not active." };
+    }
     if (liveSides.size + pendingReservations.size >= MAX_SIDES) {
       return { ok: false, status: "rejected", message: `Maximum concurrent side chats (${MAX_SIDES}) reached.` };
     }
 
-    const parentSock = await ensureServer();
+    const launchAttachmentId = attachmentId;
+    let parentSock: string;
+    try {
+      parentSock = await ensureServer();
+    } catch (err) {
+      return {
+        ok: false,
+        status: "rejected",
+        message: `Failed to start BTW socket server: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    if (!sessionActive || attachmentId !== launchAttachmentId) {
+      return { ok: false, status: "rejected", message: "Main session changed while preparing side chat." };
+    }
+    if (liveSides.size + pendingReservations.size >= MAX_SIDES) {
+      return { ok: false, status: "rejected", message: `Maximum concurrent side chats (${MAX_SIDES}) reached.` };
+    }
+
     const sideId = generateHexId(6);
     const isBlindTester = persona === "blind-tester";
     const branchEntries = isBlindTester ? [] : ctx.sessionManager.getBranch();
@@ -601,8 +659,13 @@ function registerMainRole(pi: ExtensionAPI): void {
     });
 
     const reservationTimer = setTimeout(() => {
-      pendingReservations.delete(sideId);
-    }, RESERVATION_TTL_MS);
+      if (pendingReservations.delete(sideId) && sessionActive && attachmentId === launchAttachmentId) {
+        notifyBestEffort(
+          `Side chat ${sideId} (${persona}) did not connect before timeout; check the Rex pane.`,
+          "warning",
+        );
+      }
+    }, reservationTtlMs);
 
     pendingReservations.set(sideId, {
       sideId,
@@ -655,11 +718,27 @@ function registerMainRole(pi: ExtensionAPI): void {
         const detail = (result.stderr || result.stdout || `exit code ${result.code}`).trim();
         return { ok: false, status: "rejected", message: `rex split failed: ${detail}` };
       }
+      if (liveSides.has(sideId)) {
+        return {
+          ok: true,
+          status: "opened",
+          sideId,
+          message: `Opened side chat ${sideId} (${persona}).`,
+        };
+      }
+      if (pendingReservations.has(sideId)) {
+        return {
+          ok: true,
+          status: "launching",
+          sideId,
+          message: `Launched Rex side pane ${sideId} (${persona}); waiting for side handshake.`,
+        };
+      }
       return {
-        ok: true,
-        status: "opened",
+        ok: false,
+        status: "launch_unconfirmed",
         sideId,
-        message: `Opened side chat ${sideId} (${persona}).`,
+        message: `Rex side pane ${sideId} (${persona}) exited or disconnected before launch finished.`,
       };
     } catch (err) {
       clearTimeout(reservationTimer);
@@ -765,6 +844,7 @@ function registerMainRole(pi: ExtensionAPI): void {
       }
 
       if (parsed.kind === "pull") {
+        const pullAttachmentId = attachmentId;
         const sides = listSideSummaries();
         if (sides.length === 0) {
           ctx.ui.notify("No connected side chats to pull from.", "info");
@@ -783,6 +863,10 @@ function registerMainRole(pi: ExtensionAPI): void {
 
         try {
           const result = await inspectSide(target.sideId);
+          if (!sessionActive || attachmentId !== pullAttachmentId) {
+            notifyBestEffort("Main session changed before /btw pull completed.", "warning");
+            return;
+          }
           const formatted = formatTurnsForDisplay(result.turns, {
             sideId: target.sideId,
             status: result.status,
@@ -793,20 +877,20 @@ function registerMainRole(pi: ExtensionAPI): void {
             title: `Pulled · ${target.topic}`,
             content: formatted,
             wake: false,
-            attachmentId,
+            attachmentId: pullAttachmentId,
           };
           if (isCompacting) {
             if (compactionQueue.length >= MAX_COMPACTION_QUEUE) {
-              ctx.ui.notify("Compaction queue full; retry /btw pull after compaction finishes.", "warning");
+              notifyBestEffort("Compaction queue full; retry /btw pull after compaction finishes.", "warning");
               return;
             }
             compactionQueue.push(item);
-            ctx.ui.notify(`Queued side chat ${target.sideId} handoff until compaction finishes.`, "info");
-          } else {
-            deliverHandoffNow(item);
+            notifyBestEffort(`Queued side chat ${target.sideId} handoff until compaction finishes.`, "info");
+          } else if (!deliverHandoffNow(item)) {
+            notifyBestEffort("Main session is no longer active for /btw pull.", "warning");
           }
         } catch (err) {
-          ctx.ui.notify(err instanceof Error ? err.message : String(err), "error");
+          notifyBestEffort(err instanceof Error ? err.message : String(err), "error");
         }
         return;
       }
@@ -977,6 +1061,7 @@ function registerSideRole(pi: ExtensionAPI): void {
   let socketWelcomed = false;
   let parentContext: ParentContextSnapshot | undefined;
   let status: SideStatus = "idle";
+  let awaitingInitialWelcome = false;
 
   const pendingPushes = new Map<string, PendingPush>();
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -996,6 +1081,24 @@ function registerSideRole(pi: ExtensionAPI): void {
       clearTimeout(initialPromptTimer);
       initialPromptTimer = undefined;
     }
+  };
+
+  const maybeDeliverInitialPrompt = (welcome: Extract<MainToSideMessage, { op: "welcome" }>) => {
+    if (!awaitingInitialWelcome) return;
+    awaitingInitialWelcome = false;
+    const initialPrompt = welcome.initialPrompt;
+    if (!initialPrompt) return;
+    clearInitialPromptTimer();
+    initialPromptTimer = setTimeout(() => {
+      initialPromptTimer = undefined;
+      if (shuttingDown || detached || !sessionActive) return;
+      if (currentMetrics().turnCount > 0) return;
+      if (status === "working") {
+        pi.sendUserMessage(initialPrompt, { expandPromptTemplates: false, deliverAs: "followUp" });
+      } else {
+        pi.sendUserMessage(initialPrompt, { expandPromptTemplates: false });
+      }
+    }, 0);
   };
 
   const rejectAllPushes = (reason: string, ackStatus: PushAckStatus = "unknown") => {
@@ -1130,17 +1233,21 @@ function registerSideRole(pi: ExtensionAPI): void {
     reconnectAttempt += 1;
     reconnectTimer = setTimeout(() => {
       reconnectTimer = undefined;
-      void connectAndHandshake(false).then((res) => {
-        if (!res.ok && !detached && !shuttingDown && sessionActive) {
+      void connectAndHandshake().then((res) => {
+        if (res.ok && res.welcome) {
+          maybeDeliverInitialPrompt(res.welcome);
+        } else if (!detached && !shuttingDown && sessionActive) {
           scheduleReconnect();
         }
       });
     }, delay);
   };
 
-  const connectAndHandshake = async (
-    isStartup: boolean,
-  ): Promise<{ ok: boolean; welcome?: Extract<MainToSideMessage, { op: "welcome" }>; error?: string }> => {
+  const connectAndHandshake = async (): Promise<{
+    ok: boolean;
+    welcome?: Extract<MainToSideMessage, { op: "welcome" }>;
+    error?: string;
+  }> => {
     if (detached || shuttingDown) return { ok: false, error: "detached" };
     closeSocket();
 
@@ -1212,8 +1319,6 @@ function registerSideRole(pi: ExtensionAPI): void {
           scheduleReconnect();
         }
       });
-
-      void isStartup;
     });
   };
 
@@ -1297,19 +1402,10 @@ function registerSideRole(pi: ExtensionAPI): void {
       parentContext = stashedContext;
     }
 
-    const isStartup = event.reason === "startup";
-    const result = await connectAndHandshake(isStartup);
+    awaitingInitialWelcome = event.reason === "startup";
+    const result = await connectAndHandshake();
     if (result.ok && result.welcome) {
-      const initialPrompt = result.welcome.initialPrompt;
-      if (isStartup && initialPrompt) {
-        clearInitialPromptTimer();
-        initialPromptTimer = setTimeout(() => {
-          initialPromptTimer = undefined;
-          if (!shuttingDown && !detached && sessionActive) {
-            pi.sendUserMessage(initialPrompt, { expandPromptTemplates: false });
-          }
-        }, 0);
-      }
+      maybeDeliverInitialPrompt(result.welcome);
     } else if (!detached) {
       ctx.ui.notify("Could not reach main session for initial context; retrying briefly.", "warning");
       scheduleReconnect();
@@ -1354,6 +1450,7 @@ function registerSideRole(pi: ExtensionAPI): void {
   pi.on("session_shutdown", (event) => {
     sessionActive = false;
     shuttingDown = true;
+    awaitingInitialWelcome = false;
     clearReconnectTimer();
     clearInitialPromptTimer();
     rejectAllPushes("Side chat shutting down.");
@@ -1449,7 +1546,7 @@ function registerSideRole(pi: ExtensionAPI): void {
 
 // ── Entrypoint ──
 
-export default function btwExtension(pi: ExtensionAPI): void {
+export default function btwExtension(pi: ExtensionAPI, options?: { reservationTtlMs?: number }): void {
   // Never activate inside Larva subagent children.
   if (process.env.LARVA_PI_LAUNCHED === "1") return;
 
@@ -1460,6 +1557,10 @@ export default function btwExtension(pi: ExtensionAPI): void {
   if (isSideRole) {
     registerSideRole(pi);
   } else {
-    registerMainRole(pi);
+    const ttl =
+      typeof options?.reservationTtlMs === "number" && Number.isFinite(options.reservationTtlMs) && options.reservationTtlMs > 0
+        ? options.reservationTtlMs
+        : RESERVATION_TTL_MS;
+    registerMainRole(pi, ttl);
   }
 }

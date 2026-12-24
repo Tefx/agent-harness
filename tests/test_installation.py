@@ -348,3 +348,42 @@ def test_install_sh_help_and_linked_worktree_guard(tmp_path: Path) -> None:
     assert wt_res.returncode == 1
     assert "durable standalone checkout" in wt_res.stderr
 
+
+def test_first_install_backs_up_differing_models_json_once(isolated_harness) -> None:
+    root, home, pi, env = isolated_harness
+    pi.mkdir(parents=True)
+    custom_models = json.dumps({"providers": {"custom": {"baseUrl": "https://api.example.test", "apiKey": "secret"}}})
+    models_path = pi / "models.json"
+    models_path.write_text(custom_models, encoding="utf-8")
+
+    run(root, env, "build.py", "--no-overlay", "--install")
+    backups = sorted(pi.glob("models.json.bak.*"))
+    assert len(backups) == 1
+    assert backups[0].read_text(encoding="utf-8") == custom_models
+    assert stat.S_IMODE(backups[0].lstat().st_mode) == 0o600
+    assert stat.S_IMODE(models_path.lstat().st_mode) == 0o600
+    assert models_path.read_bytes() == (root / ".build/pi/models.json").read_bytes()
+
+    # Subsequent install with existing manifest must not create another backup.
+    run(root, env, "build.py", "--no-overlay", "--install")
+    assert sorted(pi.glob("models.json.bak.*")) == backups
+
+    # First-install re-run with byte-identical models.json skips redundant backup.
+    (pi / ".harness-managed.json").unlink()
+    run(root, env, "build.py", "--no-overlay", "--install")
+    assert sorted(pi.glob("models.json.bak.*")) == backups
+
+    # First-install with symlinked differing models.json backs up bytes without mutating target.
+    external = home / "external-models.json"
+    external.write_text('{"providers":{"linked":{}}}\n', encoding="utf-8")
+    (pi / ".harness-managed.json").unlink()
+    models_path.unlink()
+    models_path.symlink_to(external)
+    run(root, env, "build.py", "--no-overlay", "--install")
+    backups_after = sorted(pi.glob("models.json.bak.*"))
+    assert len(backups_after) == 2
+    assert not models_path.is_symlink()
+    assert external.read_text(encoding="utf-8") == '{"providers":{"linked":{}}}\n'
+    assert any(b.read_text(encoding="utf-8") == '{"providers":{"linked":{}}}\n' for b in backups_after)
+
+

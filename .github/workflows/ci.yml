@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PI_VERSION: "1.11.0"
+  PI_LARVA_VERSION: "0.12.0"
+  PI_NUNC_VERSION: "0.7.0"
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (full history for redline scan)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python and uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+
+      - name: Sync Python test dependencies
+        run: uv sync --locked --group dev
+
+      - name: Set up Node.js (>= 22.19) and npm (>= 11.5.1)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Ensure npm meets pi-nunc engine requirement
+        run: |
+          node -e '
+            const [maj, min, pat] = require("node:child_process")
+              .execFileSync("npm", ["-v"], { encoding: "utf8" })
+              .trim().split(".").map(Number);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            process.exit(ok ? 0 : 1);
+          ' || npm install -g "npm@>=11.5.1"
+          node -v
+          npm -v
+
+      - name: Install isolated Pi SDK, Larva, Nunc, and optional LaTeX image deps
+        run: |
+          mkdir -p "$RUNNER_TEMP/pi-ci/npm" "$RUNNER_TEMP/latex-deps"
+          npm --prefix "$RUNNER_TEMP/pi-ci/npm" install --no-audit --no-fund \
+            "@earendil-works/pi-coding-agent@${PI_VERSION}" \
+            "pi-larva@${PI_LARVA_VERSION}" \
+            "pi-nunc@${PI_NUNC_VERSION}"
+          npm --prefix "$RUNNER_TEMP/latex-deps" install --no-audit --no-fund \
+            "mathjax-full@^3.2.2" \
+            "@resvg/resvg-js@^2.6.2"
+
+      - name: Run full public test suite (zero skipped runtime suites)
+        env:
+          PI_PACKAGE_ROOT: ${{ runner.temp }}/pi-ci/npm/node_modules/@earendil-works/pi-coding-agent
+          LARVA_PI_EXTENSION: ${{ runner.temp }}/pi-ci/npm/node_modules/pi-larva/dist/pi-extension.js
+          PI_CODING_AGENT_DIR: ${{ runner.temp }}/pi-ci
+          PI_LATEX_RENDER_DEPS_DIR: ${{ runner.temp }}/latex-deps
+        run: |
+          uv run pytest -rs --junitxml="$RUNNER_TEMP/pytest.xml"
+          uv run python3 - "$RUNNER_TEMP/pytest.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
+          tests = sum(int(s.attrib.get("tests", 0)) for s in suites)
+          print(f"Verified pytest JUnit totals: tests={tests}, skipped={skipped}")
+          assert tests > 0 and skipped == 0, f"Unexpected skipped tests in CI: skipped={skipped}"
+          PY
+
+      - name: Verify clean Public Core install, Larva registry parity, and live deployed-state checks
+        run: |
+          NODE_BIN="$(node -p process.execPath)"
+          CLEAN_HOME="$RUNNER_TEMP/clean-home"
+          mkdir -p "$CLEAN_HOME/.pi/agent/npm"
+          ln -s "$RUNNER_TEMP/pi-ci/npm/node_modules" "$CLEAN_HOME/.pi/agent/npm/node_modules"
+          env -i \
+            PATH="$(dirname "$NODE_BIN"):$PATH" \
+            HOME="$CLEAN_HOME" \
+            PI_OFFLINE=1 \
+            PI_CODING_AGENT_DIR="$CLEAN_HOME/.pi/agent" \
+            LARVA_HOME="$CLEAN_HOME/.larva" \
+            LARVA_CLI_ARGV_JSON="[\"$NODE_BIN\",\"$RUNNER_TEMP/pi-ci/npm/node_modules/pi-larva/dist/cli.mjs\"]" \
+            bash -c '
+              set -euo pipefail
+              ./install.sh --no-overlay
+              ./.venv/bin/python scripts/sync_larva.py --no-overlay --check
+              ./.venv/bin/python -m pytest tests/live/test_deployed_state.py -rs
+            '

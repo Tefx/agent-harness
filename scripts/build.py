@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -400,6 +401,32 @@ def install_seed_json(dest_path: Path, seed_path: Path, home: Path, mode: int = 
     _write_json(dest_path, {**seed, **read_json(dest_path, optional=True)}, mode)
 
 
+def _backup_file(src: Path, dest_dir: Path, prefix: str, *, mode: int = 0o600) -> Path:
+    """Atomically publish a non-clobbering backup of ``src`` in ``dest_dir``."""
+    data = src.read_bytes()
+    fd, stage_name = tempfile.mkstemp(dir=dest_dir, prefix=f".{prefix}stage.")
+    stage = Path(stage_name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            fd = -1
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.fchmod(stream.fileno(), mode)
+        for _ in range(32):
+            candidate = dest_dir / f"{prefix}{secrets.token_hex(4)}"
+            try:
+                os.link(stage, candidate)
+                return candidate
+            except FileExistsError:
+                continue
+        raise RuntimeError(f"Failed to allocate unique backup path with prefix {prefix!r}")
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        stage.unlink(missing_ok=True)
+
+
 def install_pi_mcp_config(pi_dir: Path, generated_path: Path, managed: set[str]) -> int:
     dest = pi_dir / "mcp.json"
     legacy_path = pi_dir / "mcp-adapter.json"
@@ -426,15 +453,7 @@ def install_pi_mcp_config(pi_dir: Path, generated_path: Path, managed: set[str])
         custom[name] = server
     # Save the source before retiring the legacy adapter; never overwrite a backup.
     if legacy_path.is_file():
-        fd, backup = tempfile.mkstemp(dir=pi_dir, prefix="mcp-adapter.json.bak.")
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(legacy_path.read_bytes())
-                stream.flush()
-                os.fsync(stream.fileno())
-        except BaseException:
-            Path(backup).unlink(missing_ok=True)
-            raise
+        _backup_file(legacy_path, pi_dir, "mcp-adapter.json.bak.", mode=0o600)
     _write_json(dest, {**existing, **generated, "mcpServers": custom})
     if legacy_path.is_file():
         legacy_path.unlink()
@@ -615,7 +634,13 @@ def install(root: Path, overlay: Path | None, home: Path, pi_dir: Path, output: 
         if dest.is_symlink():
             _write_json(dest, read_json(dest, optional=True))
     _atomic_replace_file(pi_dir / "AGENTS.md", (output / "AGENTS.md").read_bytes(), 0o644)
-    _atomic_replace_file(pi_dir / "models.json", (output / "models.json").read_bytes(), 0o600)
+    rendered_models = (output / "models.json").read_bytes()
+    models_dest = pi_dir / "models.json"
+    if first_install and models_dest.is_file():
+        existing_models = models_dest.read_bytes()
+        if existing_models and existing_models != rendered_models:
+            _backup_file(models_dest, pi_dir, "models.json.bak.", mode=0o600)
+    _atomic_replace_file(models_dest, rendered_models, 0o600)
     for name in (*LARVA_CONFIGS, "model-map.codex"):
         filename = f"{name}.json"
         _atomic_replace_file(larva / filename, (output / "larva" / filename).read_bytes(), 0o644)
