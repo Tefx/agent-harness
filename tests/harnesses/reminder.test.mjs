@@ -581,14 +581,16 @@ test("single-shot print/json mode fails closed on schedule_reminder and emits id
     rt.events.get("session_shutdown")({ reason: "quit" }, singleCtx);
   }
 
-  // Interactive TUI mode leaves systemPrompt completely untouched (cache-prefix stability), clears any stale section, and schedules normally.
-  const tuiCtx = { mode: "tui", hasUI: true, ui: { setStatus() {} } };
-  const tuiRt = createRuntime({ ctx: tuiCtx });
-  tuiRt.events.get("session_start")({ reason: "startup" }, tuiCtx);
-  const tuiEvent = { systemPrompt: "BASE_PROMPT", systemPromptOptions: { sections: { pi_runtime_mode: "stale" } } };
-  assert.equal(tuiRt.events.get("before_agent_start")(tuiEvent, tuiCtx), undefined);
-  assert.equal("pi_runtime_mode" in tuiEvent.systemPromptOptions.sections, false);
-  const res = await tuiRt.tool.execute("call-tui", { delay_seconds: 60, message: "ok-in-tui" }, undefined, undefined, tuiCtx);
-  assert.equal(res.details.id, "reminder-1");
-  tuiRt.events.get("session_shutdown")({ reason: "quit" }, tuiCtx);
+  // Interactive TUI and long-lived RPC modes leave systemPrompt untouched (cache-prefix stability), clear any stale section, and schedule normally.
+  for (const liveMode of ["tui", "rpc"]) {
+    const liveCtx = { mode: liveMode, hasUI: liveMode === "tui", ui: { setStatus() {} } };
+    const liveRt = createRuntime({ ctx: liveCtx });
+    liveRt.events.get("session_start")({ reason: "startup" }, liveCtx);
+    const liveEvent = { systemPrompt: "BASE_PROMPT", systemPromptOptions: { sections: { pi_runtime_mode: "stale" } } };
+    assert.equal(liveRt.events.get("before_agent_start")(liveEvent, liveCtx), undefined);
+    assert.equal("pi_runtime_mode" in liveEvent.systemPromptOptions.sections, false);
+    const res = await liveRt.tool.execute("call-live", { delay_seconds: 60, message: `ok-in-${liveMode}` }, undefined, undefined, liveCtx);
+    assert.equal(res.details.id, "reminder-1");
+    liveRt.events.get("session_shutdown")({ reason: "quit" }, liveCtx);
+  }
 });

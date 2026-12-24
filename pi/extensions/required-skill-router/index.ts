@@ -18,6 +18,7 @@ const CODEMODE_BASH_LITERAL_CMD_RE = /\btools\.bash\s*\(\s*\{[^}]*\bcommand\s*:\
 const BLIND_TESTER_SPEC_RE = /<!--\s*larva-spec:\s*blind-tester@/i;
 const LARVA_RESOLVE_SYSTEM_PROMPT_EVENT = "larva:resolve-system-prompt:v1";
 const LARVA_GET_RUNTIME_STATE_EVENT = "larva:get-runtime-state:v1";
+const REQUIRED_SKILLS_SECTION_ID = "required_skills_protocol";
 const BLIND_ALLOWED_DOC_EXT_RE = /\.(?:md|mdx|rst|txt|json|yaml|yml|toml|proto|graphql|sql|d\.ts|h|hpp)$/i;
 const SKILL_EXPANSION_PREFIX_RE = /^<skill\s+name="([^"]+)"\s+location="([^"]+)">\r?\n[\s\S]*?\r?\n<\/skill>(?:\r?\n\r?\n([\s\S]*))?$/;
 const CODEGRAPH_EXPLORE_TOOL_RE = /^(?:mcp__[a-z0-9_-]+__)?codegraph_explore$/i;
@@ -545,8 +546,6 @@ export default function requiredSkillRouter(pi: ExtensionAPI) {
     if (missingBeforeRecovery.length > 0) {
       recoverLoadedSkillsFromSession(ctx, missingBeforeRecovery, loadedRequiredSkills);
     }
-
-const REQUIRED_SKILLS_SECTION_ID = "required_skills_protocol";
 
     const effectiveSkills: SkillTag[] = [...activeRequiredSkills].map((name) => {
       const explicit = requiredSkills.find((s) => s.name === name);
