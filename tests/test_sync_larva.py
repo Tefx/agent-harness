@@ -122,10 +122,13 @@ def test_baseline_slots_and_active_personas() -> None:
         assert persona.spec["description"]
         assert isinstance(persona.spec["can_spawn"], bool)
         runtime_policy = config.tools["personas"][ident]
-        assert persona.spec["tools"] == {
+        expected_tools = {
             "allow": sorted(runtime_policy.get("allow", [])),
             "deny": sorted(runtime_policy.get("deny", [])),
         }
+        if runtime_policy.get("expose"):
+            expected_tools["expose"] = sorted(runtime_policy["expose"])
+        assert persona.spec["tools"] == expected_tools
 
     for ident in (
         "structural-auditor",
@@ -345,6 +348,13 @@ def test_tool_policy_vectl_deny_and_nunc_memory_retention() -> None:
         {"allow": ["mcp__demo__"]},
         {"allow": ["mcp__demo__a*b"]},
         {"deny": [" Write "]},
+        {"expose": []},
+        {"expose": ["*"]},
+        {"expose": ["mcp__*"]},
+        {"expose": ["mcp__demo__"]},
+        {"expose": ["mcp__demo__a*b"]},
+        {"expose": [" read "]},
+        {"allow": ["read"], "deny": ["write"], "expose": ["mcp__vectl__*"]},
     ],
 )
 def test_malformed_tool_policy_fails_closed(bad_policy: dict) -> None:
@@ -912,5 +922,85 @@ def test_tool_policy_supports_mixed_case_mcp_names_and_rejects_nunc_wildcard_den
     fake_home = tmp_path / "home"
     monkeypatch.setenv("PI_CODING_AGENT_DIR", "~/custom-pi")
     assert module.resolve_pi_dir(fake_home) == Path(os.path.abspath(fake_home / "custom-pi"))
+
+
+def test_tool_policy_expose_standalone_and_combined_preserves_omission_parity(tmp_path: Path) -> None:
+    standalone = module._tool_policy({"expose": ["mcp__vectl__*", "mcp__vectl__*"]}, "standalone")
+    assert standalone == {"expose": ["mcp__vectl__*"]}
+    assert module.pi_runtime_policy(standalone) == {"expose": ["mcp__vectl__*"]}
+    assert module._capabilities(standalone) == {"filesystem": "read_write", "shell": "read_write"}
+
+    with_deny = module._tool_policy(
+        {"deny": ["write", "vectl_vectl_claim"], "expose": ["mcp__vectl__*", "mcp__docs__readFile"]},
+        "with-deny",
+    )
+    assert module.pi_runtime_policy(with_deny) == {
+        "deny": ["write", "mcp__vectl__vectl_claim"],
+        "expose": ["mcp__vectl__*", "mcp__docs__readFile"],
+    }
+
+    with_allow = module._tool_policy({"allow": ["read"], "expose": ["mcp__vectl__vectl_mutate"]}, "with-allow")
+    assert module.pi_runtime_policy(with_allow) == {
+        "allow": ["read", "codemode", "tool_search", "nunc_memory_read", "nunc_memory_patch"],
+        "expose": ["mcp__vectl__vectl_mutate"],
+    }
+
+    repo = _write_fixture_repo(
+        tmp_path / "repo",
+        agents_yaml=(
+            "thinking: medium\n"
+            "agents:\n"
+            "  plain:\n"
+            "    model: fast\n"
+            "  exposed:\n"
+            "    model: fast\n"
+            "  standalone:\n"
+            "    model: fast\n"
+        ),
+        personas={
+            "plain.md": (
+                "---\n"
+                "description: Plain persona.\n"
+                "can_spawn: false\n"
+                "tools:\n"
+                "  deny: [write]\n"
+                "---\n"
+                "Plain prompt.\n"
+            ),
+            "exposed.md": (
+                "---\n"
+                "description: Exposed persona.\n"
+                "can_spawn: false\n"
+                "tools:\n"
+                "  deny: [write, vectl_vectl_claim]\n"
+                "  expose: [mcp__vectl__*, mcp__docs__readFile]\n"
+                "---\n"
+                "Exposed prompt.\n"
+            ),
+            "standalone.md": (
+                "---\n"
+                "description: Standalone expose persona.\n"
+                "can_spawn: false\n"
+                "tools:\n"
+                "  expose: [mcp__vectl__*]\n"
+                "---\n"
+                "Standalone prompt.\n"
+            ),
+        },
+    )
+    config = module.load_configuration(repo, None)
+    assert config.active["plain"].spec["tools"] == {"allow": [], "deny": ["write"]}
+    assert "expose" not in config.active["plain"].spec["tools"]
+    assert config.active["exposed"].spec["tools"] == {
+        "allow": [],
+        "deny": ["mcp__vectl__vectl_claim", "write"],
+        "expose": ["mcp__docs__readFile", "mcp__vectl__*"],
+    }
+    assert config.active["standalone"].spec["tools"] == {
+        "allow": [],
+        "deny": [],
+        "expose": ["mcp__vectl__*"],
+    }
+
 
 

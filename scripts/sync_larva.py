@@ -207,11 +207,17 @@ def managed_personas_path(larva_home: Path | None = None) -> Path:
 
 
 MCP_DENY_TOOL = re.compile(r"^mcp__[A-Za-z0-9][A-Za-z0-9_-]*__(?:\*|[A-Za-z0-9_][A-Za-z0-9_*-]*)$")
+MCP_EXPOSE_TOOL = re.compile(r"^mcp__[A-Za-z0-9][A-Za-z0-9_-]*__(?:\*|[A-Za-z0-9_][A-Za-z0-9_.-]*\*?)$")
+NON_MCP_EXPOSE_TOOL = re.compile(r"^[a-z0-9][a-z0-9_.-]*\*?$")
 
 
 def _is_valid_tool_entry(name: Any, *, mode: str = "allow") -> bool:
     if not isinstance(name, str) or not name or name != name.strip():
         return False
+    if mode == "expose":
+        if name.startswith("mcp__"):
+            return bool(MCP_EXPOSE_TOOL.fullmatch(name))
+        return bool(NON_MCP_EXPOSE_TOOL.fullmatch(name))
     if name.startswith("mcp__"):
         pattern = MCP_DENY_TOOL if mode == "deny" else MCP_ALLOW_TOOL
         return bool(pattern.fullmatch(name))
@@ -220,22 +226,29 @@ def _is_valid_tool_entry(name: Any, *, mode: str = "allow") -> bool:
 
 def _tool_policy(value: Any, label: str) -> dict[str, list[str]]:
     policy = _mapping(value, label)
-    if set(policy) not in ({"allow"}, {"deny"}):
-        raise ValueError(f"{label} must declare exactly one of allow or deny")
-    mode, tools = next(iter(policy.items()))
-    if not isinstance(tools, list) or not tools or not all(_is_valid_tool_entry(name, mode=mode) for name in tools):
-        raise ValueError(f"{label}.{mode} must be a non-empty list of tool names")
-    if mode == "allow":
-        unsupported = sorted(
-            name for name in tools
-            if name not in PORTABLE_ALLOW_TOOLS and not MCP_ALLOW_TOOL.fullmatch(name)
-        )
-        if unsupported:
-            raise ValueError(f"{label} names unsupported portable tools: {unsupported}")
-    return {mode: list(dict.fromkeys(tools))}
+    keys = set(policy)
+    if not keys or not keys <= {"allow", "deny", "expose"} or {"allow", "deny"} <= keys:
+        raise ValueError(f"{label} must declare allow, deny, and/or expose (never both allow and deny)")
+    result: dict[str, list[str]] = {}
+    for mode in ("allow", "deny", "expose"):
+        if mode not in policy:
+            continue
+        tools = policy[mode]
+        if not isinstance(tools, list) or not tools or not all(_is_valid_tool_entry(name, mode=mode) for name in tools):
+            raise ValueError(f"{label}.{mode} must be a non-empty list of tool names")
+        if mode == "allow":
+            unsupported = sorted(
+                name for name in tools
+                if name not in PORTABLE_ALLOW_TOOLS and not MCP_ALLOW_TOOL.fullmatch(name)
+            )
+            if unsupported:
+                raise ValueError(f"{label} names unsupported portable tools: {unsupported}")
+        result[mode] = list(dict.fromkeys(tools))
+    return result
 
 
 def pi_runtime_policy(policy: dict[str, list[str]]) -> dict[str, list[str]]:
+    result: dict[str, list[str]] = {}
     if "allow" in policy:
         caps = _capabilities(policy)
         injected = (
@@ -243,15 +256,19 @@ def pi_runtime_policy(policy: dict[str, list[str]]) -> dict[str, list[str]]:
             if caps["filesystem"] == "none" and caps["shell"] == "none"
             else ("codemode", "tool_search", *NUNC_MEMORY_TOOLS)
         )
-        return {"allow": list(dict.fromkeys([*policy["allow"], *injected]))}
-    deny: list[str] = []
-    for name in policy["deny"]:
-        if name in NUNC_MEMORY_TOOLS:
-            continue
-        if any(fnmatchcase(mem_tool, name) for mem_tool in NUNC_MEMORY_TOOLS):
-            raise ValueError(f"tools.deny pattern {name!r} would block required Nunc memory tools")
-        deny.append(f"mcp__vectl__{name[len('vectl_'):]}" if name.startswith("vectl_") else name)
-    return {"deny": list(dict.fromkeys(deny))}
+        result["allow"] = list(dict.fromkeys([*policy["allow"], *injected]))
+    elif "deny" in policy:
+        deny: list[str] = []
+        for name in policy["deny"]:
+            if name in NUNC_MEMORY_TOOLS:
+                continue
+            if any(fnmatchcase(mem_tool, name) for mem_tool in NUNC_MEMORY_TOOLS):
+                raise ValueError(f"tools.deny pattern {name!r} would block required Nunc memory tools")
+            deny.append(f"mcp__vectl__{name[len('vectl_'):]}" if name.startswith("vectl_") else name)
+        result["deny"] = list(dict.fromkeys(deny))
+    if "expose" in policy:
+        result["expose"] = list(dict.fromkeys(policy["expose"]))
+    return result
 
 
 def _capabilities(policy: dict[str, list[str]]) -> dict[str, str]:
@@ -261,7 +278,7 @@ def _capabilities(policy: dict[str, list[str]]) -> dict[str, str]:
                       else "read_only" if READ_TOOLS & allow else "none")
         shell = "read_write" if "bash" in allow else "none"
     else:
-        deny = set(policy["deny"])
+        deny = set(policy.get("deny", []))
         filesystem = "read_only" if FILESYSTEM_WRITE_TOOLS <= deny else "read_write"
         shell = "none" if "bash" in deny else "read_write"
     return {"filesystem": filesystem, "shell": shell}
@@ -361,6 +378,12 @@ def load_configuration(
         policy = _tool_policy(frontmatter.get("tools"), name)
         persona_thinking = _level(config.get("thinking", default), ident)
         runtime_tools = pi_runtime_policy(policy)
+        spec_tools: dict[str, list[str]] = {
+            "allow": sorted(runtime_tools.get("allow", [])),
+            "deny": sorted(runtime_tools.get("deny", [])),
+        }
+        if runtime_tools.get("expose"):
+            spec_tools["expose"] = sorted(runtime_tools["expose"])
         active[ident] = Persona(ident, variant, {
             "id": ident,
             "description": description.strip(),
@@ -368,10 +391,7 @@ def load_configuration(
             "model": model_id,
             "thinking": persona_thinking,
             "can_spawn": spawn,
-            "tools": {
-                "allow": sorted(runtime_tools.get("allow", [])),
-                "deny": sorted(runtime_tools.get("deny", [])),
-            },
+            "tools": spec_tools,
         })
         thinking[ident] = persona_thinking
         tools[ident] = runtime_tools
