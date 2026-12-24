@@ -191,6 +191,10 @@ def test_every_active_fenced_machine_contract_has_its_exact_root_schema() -> Non
             if expected_keys == VERIFIER_REPORT_KEYS:
                 assert value["verifier_id"] == agent_id, path
                 assert validate_report(value, "verifier") == ("verifier", []), path
+                assert not re.search(
+                    r"echo(?:ing)?[^.\n]*,\s*(?:and\s+)?(?:ordered\s+)?`?requirement_ids`?",
+                    path.read_text(),
+                ), f"{path.name} instructs echoing root requirement_ids (rejected by verifier.report.v2)"
             if agent_id == "gate-reviewer":
                 assert validate_report(value, "gate") == ("gate", []), path
         seen.add(agent_id)

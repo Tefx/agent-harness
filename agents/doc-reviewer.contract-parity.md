@@ -53,7 +53,7 @@ Select the lens matching the caller's request or Vectl step contract:
 ## Output Format
 
 - **Human / Interactive or `contract-and-simplicity` Mode**: Emit findings in the compact 4-column Markdown table (`| # | Bucket · Action & Location | Violated Invariant & Counterexample | Required Postcondition & Smallest Replaceable Fix |`, stating the mechanism-agnostic observable postcondition first in column 4) followed by a concise Coverage Receipt.
-- **Programmatic Vectl Verifier Mode (when supplied a `review.report.binding.v1` JSON)**: Emit **only** the single `verifier.report.v2` JSON object below (no surrounding Markdown fences or prose when validated directly, echoing `target_ref`, `scope`, `authority_refs`, and `requirement_ids` from the binding):
+- **Programmatic Vectl Verifier Mode (when supplied a `review.report.binding.v1` JSON)**: Emit **only** the single `verifier.report.v2` JSON object below containing all 13 required root keys (no surrounding Markdown fences or prose when validated directly; echo `verifier_id`, `target_ref`, ordered `scope`, and `authority_refs` verbatim, and map each bound `requirement_ids` entry in order to `requirement_results[].requirement_id`—never emit a root `requirement_ids` key; `verification_outcome` must be `PROVEN | DISPROVEN | UNPROVEN | NOT_APPLICABLE`):
 
 ```json
 {
