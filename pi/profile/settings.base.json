@@ -79,7 +79,7 @@
   },
   "packages": [
     "npm:pi-larva@^0.12.0",
-    "npm:pi-nunc@^0.7.0"
+    "npm:pi-nunc@^0.7.1"
   ],
   "retry": {
     "baseDelayMs": 2000,
