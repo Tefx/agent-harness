@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { createConnection } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -889,3 +889,253 @@ test("btw preserves mainSessionFile for normal personas and omits it for blind-t
     rmSync(agentDir, { recursive: true, force: true });
   }
 });
+
+test("btw_open reports launching vs opened on early hello, warns once on expiry, and flags early disconnect", async () => {
+  await withEnv(
+    {
+      LARVA_PI_LAUNCHED: undefined,
+      REX_BLOCK: "block:test-launch-states",
+      PI_BTW_PARENT_SOCK: undefined,
+      PI_BTW_ATTACHMENT_ID: undefined,
+      PI_BTW_SIDE_ID: undefined,
+    },
+    async () => {
+      let execBehavior = "noop";
+      const main = createHarnessHost({
+        sessionId: "sess-launch-states",
+        async onExec(_cmd, args) {
+          const env = extractEnvFromRexArgs(args);
+          if (execBehavior === "early-hello" || execBehavior === "early-disconnect") {
+            const conn = createConnection(env.PI_BTW_PARENT_SOCK);
+            await new Promise((resolveConn, rejectConn) => {
+              conn.once("error", rejectConn);
+              conn.once("connect", () => {
+                conn.write(
+                  `${JSON.stringify({
+                    op: "hello",
+                    sideId: env.PI_BTW_SIDE_ID,
+                    attachmentId: env.PI_BTW_ATTACHMENT_ID,
+                    persona: "general",
+                    topic: "Early hello",
+                    status: "idle",
+                    turnCount: 0,
+                  })}\n`,
+                );
+              });
+              conn.once("data", () => {
+                if (execBehavior === "early-disconnect") {
+                  conn.destroy();
+                  setTimeout(resolveConn, 30);
+                } else {
+                  resolveConn();
+                }
+              });
+            });
+            if (execBehavior === "early-hello") {
+              main._earlyConn = conn;
+            }
+          }
+          return { stdout: "", stderr: "", code: 0, killed: false, truncated: false };
+        },
+      });
+
+      btwExtension(main.api, { reservationTtlMs: 60 });
+      await main.emit("session_start", { reason: "startup" });
+
+      // 1. Normal async launch: returns "launching", then warns once when reservation expires.
+      execBehavior = "noop";
+      const launching = await main.tools.get("btw_open").execute("l1", {}, undefined, undefined, main.ctx);
+      assert.equal(launching.isError, false);
+      assert.equal(launching.details.status, "launching");
+      await waitFor(() => main.notifications.some((n) => n.level === "warning" && /did not connect/i.test(n.msg)));
+      const warningsAfterExpiry = main.notifications.filter((n) => n.level === "warning").length;
+      assert.equal(warningsAfterExpiry, 1);
+
+      // 2. Early hello arriving before rex exits: returns "opened" and emits no expiry warning.
+      execBehavior = "early-hello";
+      const opened = await main.tools.get("btw_open").execute("l2", {}, undefined, undefined, main.ctx);
+      assert.equal(opened.isError, false);
+      assert.equal(opened.details.status, "opened");
+      await waitMs(100);
+      assert.equal(main.notifications.filter((n) => n.level === "warning").length, 1);
+      main._earlyConn?.destroy();
+
+      // 3. Side connected and already disconnected before rex returned: reports launch_unconfirmed.
+      execBehavior = "early-disconnect";
+      const unconfirmed = await main.tools.get("btw_open").execute("l3", {}, undefined, undefined, main.ctx);
+      assert.equal(unconfirmed.isError, true);
+      assert.equal(unconfirmed.details.status, "launch_unconfirmed");
+
+      await main.emit("session_shutdown", { reason: "quit" });
+    },
+  );
+});
+
+test("side delivers startup initialPrompt once after pre-hello reconnect without replaying on later reconnect", async () => {
+  const sockDir = mkdtempSync(join(tmpdir(), "btw-recon-"));
+  const sockPath = join(sockDir, "main.sock");
+  let server;
+  let helloCount = 0;
+  const serverSockets = new Set();
+
+  try {
+    const side = createHarnessHost({
+      sessionId: "sess-side-recon",
+      sessionFile: undefined,
+      cwd: "/tmp/w-recon",
+      flags: { "larva-persona": "general" },
+    });
+
+    await withEnv(
+      {
+        LARVA_PI_LAUNCHED: undefined,
+        REX_BLOCK: "block:side-recon",
+        PI_BTW_PARENT_SOCK: sockPath,
+        PI_BTW_ATTACHMENT_ID: "att-recon-1",
+        PI_BTW_SIDE_ID: "side-recon-1",
+      },
+      async () => {
+        btwExtension(side.api);
+        // Socket does not exist yet: startup handshake fails and schedules reconnect.
+        await side.emit("session_start", { reason: "startup" });
+        assert.equal(side.sentUserMessages.length, 0);
+
+        // Bind server so the scheduled reconnect receives welcome + initialPrompt.
+        server = createServer((sock) => {
+          serverSockets.add(sock);
+          sock.on("close", () => serverSockets.delete(sock));
+          const feed = protocol.createNdjsonFramer(
+            (msg) => {
+              if (msg.op === "hello") {
+                helloCount += 1;
+                sock.write(
+                  `${JSON.stringify({
+                    op: "welcome",
+                    ok: true,
+                    context: { cwd: "/tmp/w-recon", nuncStatus: "empty", nuncSlots: [], recentTurns: [] },
+                    initialPrompt: "@src/app.ts explain /push",
+                  })}\n`,
+                );
+              }
+            },
+            () => sock.destroy(),
+          );
+          sock.on("data", feed);
+        });
+        await new Promise((r) => server.listen(sockPath, r));
+
+        await waitFor(() => side.sentUserMessages.length === 1);
+        assert.deepEqual(side.sentUserMessages[0], {
+          content: "@src/app.ts explain /push",
+          options: { expandPromptTemplates: false },
+        });
+
+        // Force a second reconnect; initialPrompt must NOT replay.
+        for (const s of serverSockets) s.destroy();
+        await waitFor(() => helloCount >= 2);
+        await waitMs(50);
+        assert.equal(side.sentUserMessages.length, 1);
+
+        await side.emit("session_shutdown", { reason: "quit" });
+      },
+    );
+  } finally {
+    for (const s of serverSockets) s.destroy();
+    if (server) await new Promise((r) => server.close(r));
+    rmSync(sockDir, { recursive: true, force: true });
+  }
+});
+
+test("push releases dedupKey on pre-commit rejection, isolates ui.notify errors, and isolates compactionQueue siblings", async () => {
+  await withEnv(
+    {
+      LARVA_PI_LAUNCHED: undefined,
+      REX_BLOCK: "block:test-push-settle",
+      PI_BTW_PARENT_SOCK: undefined,
+      PI_BTW_ATTACHMENT_ID: undefined,
+      PI_BTW_SIDE_ID: undefined,
+    },
+    async () => {
+      const main = createHarnessHost({ sessionId: "sess-push-settle" });
+      let failSendMessage = false;
+      let failSendOnMatch = null;
+      let failNotify = false;
+      const origSendMessage = main.api.sendMessage;
+      main.api.sendMessage = (message, opts) => {
+        if (failSendMessage || (failSendOnMatch && String(message.content).includes(failSendOnMatch))) {
+          throw new Error("simulated sendMessage failure");
+        }
+        return origSendMessage(message, opts);
+      };
+      const origNotify = main.ctx.ui.notify;
+      main.ctx.ui.notify = (msg, level) => {
+        if (failNotify) throw new Error("simulated ui notify failure");
+        return origNotify(msg, level);
+      };
+
+      btwExtension(main.api);
+      await main.emit("session_start", { reason: "startup" });
+      await main.tools.get("btw_open").execute("o-settle", {}, undefined, undefined, main.ctx);
+      const sideEnv = extractEnvFromRexArgs(main.execCalls[0].args);
+
+      const conn = createConnection(sideEnv.PI_BTW_PARENT_SOCK);
+      const received = [];
+      const feed = protocol.createNdjsonFramer(
+        (msg) => received.push(msg),
+        () => conn.destroy(),
+      );
+      conn.on("data", feed);
+      await new Promise((r) => conn.once("connect", r));
+      conn.write(
+        `${JSON.stringify({
+          op: "hello",
+          sideId: sideEnv.PI_BTW_SIDE_ID,
+          attachmentId: sideEnv.PI_BTW_ATTACHMENT_ID,
+          persona: "general",
+          topic: "Push settlement",
+          status: "idle",
+          turnCount: 0,
+        })}\n`,
+      );
+      await waitFor(() => received.some((m) => m.op === "welcome" && m.ok));
+
+      // 1. Pre-commit sendMessage throw -> rejected AND dedupKey released so same reqId retries cleanly.
+      failSendMessage = true;
+      conn.write(`${JSON.stringify({ op: "push", reqId: "req-retry-1", sideId: sideEnv.PI_BTW_SIDE_ID, content: "Retryable finding", wake: false })}\n`);
+      await waitFor(() => received.some((m) => m.op === "push_ack" && m.reqId === "req-retry-1" && m.status === "rejected"));
+      assert.equal(main.sentMessages.length, 0);
+
+      failSendMessage = false;
+      conn.write(`${JSON.stringify({ op: "push", reqId: "req-retry-1", sideId: sideEnv.PI_BTW_SIDE_ID, content: "Retryable finding", wake: false })}\n`);
+      await waitFor(() => received.some((m) => m.op === "push_ack" && m.reqId === "req-retry-1" && m.status === "accepted"));
+      assert.equal(main.sentMessages.length, 1);
+
+      // 2. Post-commit ui.notify throw -> still accepted AND duplicate retry does NOT double-deliver.
+      failNotify = true;
+      conn.write(`${JSON.stringify({ op: "push", reqId: "req-notify-1", sideId: sideEnv.PI_BTW_SIDE_ID, content: "Committed despite notify error", wake: false })}\n`);
+      await waitFor(() => received.some((m) => m.op === "push_ack" && m.reqId === "req-notify-1" && m.status === "accepted"));
+      assert.equal(main.sentMessages.length, 2);
+      failNotify = false;
+
+      conn.write(`${JSON.stringify({ op: "push", reqId: "req-notify-1", sideId: sideEnv.PI_BTW_SIDE_ID, content: "Committed despite notify error", wake: false })}\n`);
+      await waitFor(() => received.some((m) => m.op === "push_ack" && m.reqId === "req-notify-1" && m.status === "duplicate"));
+      assert.equal(main.sentMessages.length, 2);
+
+      // 3. Compaction queue flush isolates a failing item from its healthy sibling.
+      await main.emit("session_before_compact", {});
+      conn.write(`${JSON.stringify({ op: "push", reqId: "req-q1", sideId: sideEnv.PI_BTW_SIDE_ID, content: "FAIL_THIS_ITEM", wake: false })}\n`);
+      conn.write(`${JSON.stringify({ op: "push", reqId: "req-q2", sideId: sideEnv.PI_BTW_SIDE_ID, content: "HEALTHY_SIBLING", wake: false })}\n`);
+      await waitFor(() => received.filter((m) => m.op === "push_ack" && m.status === "queued").length === 2);
+
+      failSendOnMatch = "FAIL_THIS_ITEM";
+      await main.emit("session_compact", { reason: "auto" });
+      assert.equal(main.sentMessages.length, 3);
+      assert.match(main.sentMessages[2].message.content, /HEALTHY_SIBLING/);
+      failSendOnMatch = null;
+
+      conn.destroy();
+      await main.emit("session_shutdown", { reason: "quit" });
+    },
+  );
+});
+

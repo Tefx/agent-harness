@@ -63,14 +63,21 @@ Long-running work degrades when static schemas bloat every request, builders gra
 
 ## Quick Start
 
-Prerequisites: [Pi Coding Agent](https://pi.dev), Python 3.10+ (`3.12+` recommended) with [`uv`](https://docs.astral.sh/uv/), Node.js 22.19+, and a durable standalone Git checkout (not a linked worktree or `/tmp` directory).
+Prerequisites: [Pi Coding Agent](https://pi.dev) (`1.11+` tested baseline), Python 3.10+ (`3.12+` recommended) with [`uv`](https://docs.astral.sh/uv/), Node.js `>= 22.19` with npm `>= 11.5.1` (required by `pi-nunc`), and a durable standalone Git clone (not a GitHub ZIP/tarball source archive, linked worktree, or `/tmp` directory).
 
 ```bash
+git clone https://github.com/Tefx/agent-harness.git
+cd agent-harness
 uv sync --locked --group dev
 ./install.sh
 ```
 
-`./install.sh` compiles public (and optional `private/` overlay) configurations into `.build/`, deploys instructions, extensions, prompts, scripts, and MCP definitions ([`vectl>=0.9.4`](https://github.com/Tefx/vectl) via `uvx`) into `~/.pi/agent/` via per-destination atomic replacement while preserving unmanaged local assets and credentials, installs/updates [`pi-larva@^0.12.0`](https://github.com/Tefx/larva) and [`pi-nunc@^0.7.0`](https://github.com/Tefx/pi-nunc) when online, and synchronizes persona definitions into `$LARVA_HOME` (default `~/.larva`) via `scripts/sync_larva.py --prune`. Run `/reload` inside open Pi sessions to pick up changes immediately without interrupting active subagents or reminders.
+`./install.sh` compiles Public Core (and an optional `private/` overlay) into `.build/`, deploys managed artifacts into `~/.pi/agent/` and `$LARVA_HOME` (default `~/.larva`) via per-destination atomic replacement, invokes `pi update --extensions` when online and a configured package (`pi-larva@^0.12.0`, `pi-nunc@^0.7.0`) needs installation or upgrade (Vectl [`vectl>=0.9.4`](https://github.com/Tefx/vectl) is configured in `mcp.json` to launch via `uvx`), and synchronizes persona definitions via `scripts/sync_larva.py --prune`. Run `/reload` inside open Pi sessions to pick up changes immediately without interrupting active subagents or reminders.
+
+> **File ownership & offline deployment**:
+> - **Merged / preserved**: `settings.json` (unmanaged top-level host keys kept), `mcp.json` (unmanaged servers preserved; legacy `mcp-adapter.json` backed up to `mcp-adapter.json.bak.*`), `trust.json` (only merged when an overlay provides `pi/trust.seed.json`, existing decisions win), plus credentials (`auth.json`, `mcp-auth.json`), sessions, and unmanaged skills/prompts/extensions.
+> - **Harness-owned**: `AGENTS.md`, `models.json` (if a non-empty differing `models.json` exists on first install before `.harness-managed.json` is created, it is automatically backed up to `models.json.bak.*` with mode `0600`; place custom provider definitions in `pi/profile/models.base.json` or an overlay `pi/models.overlay.json`), the two shipped scripts under `~/.pi/agent/scripts/` (`vectl_plan_mutation_admission.py` when Vectl is configured, and `review_report_validator.py`), and Larva's `config.json` plus its three model maps (`model-map.json`, `model-map.codex.json`, `model-map.openrouter.json`).
+> - **Offline deployment (`PI_OFFLINE=1`)**: skips `pi update --extensions` (not Larva registry sync or an overlay's `post_install.py` hook); requires Python dependencies already synced (`uv sync --locked`) and an available Larva CLI (resolved from `~/.pi/agent/npm/node_modules/pi-larva/dist/cli.mjs`, `~/.local/bin/larva`, `PATH`, or optional `LARVA_CLI_ARGV_JSON`).
 
 > **Adapting models to your providers**: Default [`models.yaml`](models.yaml) routes semantic slots across Google Vertex, OpenAI, and OpenRouter, and [`pi/profile/settings.base.json`](pi/profile/settings.base.json) defaults `nunc.model` to `openrouter/openai/gpt-6.1-terra:medium`. Before or after running `./install.sh`, edit `models.yaml` (for example, uncommenting the single-key OpenRouter block or mapping slots to your configured Pi providers) and `nunc.model` / `nunc.models`, then re-run `./install.sh`.
 
@@ -131,7 +138,7 @@ Installed extensions (`pi/extensions/`), `pi-larva@^0.12.0`, `pi-nunc@^0.7.0`, a
 | `/larva-model-map [profile \| --status]` | `pi-larva` | Inspect or switch the Larva transport model-map profile (`model-map` vs `model-map.openrouter`). |
 | `/nunc [details \| model <spec\|default> \| compact-for <provider/id> \| flush [note]]` | `pi-nunc` | Inspect working-memory slots/budget (`F7`), change the maintenance model, compact context for a smaller target window without switching the main model, or flush a finished topic. |
 | `/reminders` | `reminder.ts` | Open the TUI overlay to inspect or cancel pending `reminder-N` timers (use `list_reminders` / `cancel_reminder` tools outside TUI mode). |
-| `/btw [--persona <id>] [prompt]` · `/btw pull` | `btw/` | Open an ephemeral Rex split-pane side chat over Unix domain sockets with `Nunc` branch-memory projection (requires Rex; `/push [--wake]` sends findings back from the side pane). |
+| `/btw [--persona <id>] [prompt]` · `/btw pull` | `btw/` | Open an ephemeral Rex split-pane side chat over Unix domain sockets with `Nunc` branch-memory projection (requires interactive TUI mode inside an active Rex pane with `rex` on `PATH`, plus `pi-larva` for non-default personas; `/push [--wake]` sends findings back from the side pane). |
 | `/latex [status \| hybrid \| image \| text \| off \| clear]` | `latex-render/` | Render inline and block LaTeX formulas in terminal Markdown (Unicode text fallback built in; optional Kitty/iTerm2 image mode uses `mathjax-full` + `@resvg/resvg-js` from `PI_LATEX_RENDER_DEPS_DIR`, `~/.pi/agent/cache/latex-render-deps`, or `~/.pi/agent/npm`). |
 | `/sticky-reader [on \| off \| toggle \| copy \| ...]` | `sticky-reader/` | Pin a scrollable read-only overlay of the latest assistant reply (`Ctrl+Alt+R/K/J/B/F/T/G/C`). |
 | `/skill-router-status` | `required-skill-router` | Report discovered skill commands (alias: `/required-skill-router-status`). |
@@ -239,4 +246,4 @@ agent-harness/
 
 ## License
 
-Licensed under the [Functional Source License, Version 1.1, MIT Future License (`FSL-1.1-MIT`)](LICENSE): free for internal use, education, research, and non-competing work, converting to MIT two years after each release.
+Licensed under the [Functional Source License, Version 1.1, MIT Future License (`FSL-1.1-MIT`)](LICENSE): permits internal use, non-commercial education and research, and other non-competing use, with an additional MIT license grant taking effect two years after each version is made available.
