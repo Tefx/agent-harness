@@ -120,7 +120,10 @@ def test_baseline_slots_and_active_personas() -> None:
         assert persona.spec["thinking"] == config.thinking["personas"][ident]
         assert persona.spec["prompt"]
         assert persona.spec["description"]
-        assert isinstance(persona.spec["can_spawn"], bool)
+        assert isinstance(persona.spec["can_spawn"], (bool, list))
+        if isinstance(persona.spec["can_spawn"], list):
+            assert persona.spec["can_spawn"] == sorted(set(persona.spec["can_spawn"]))
+            assert ident not in persona.spec["can_spawn"]
         runtime_policy = config.tools["personas"][ident]
         expected_tools = {
             "allow": sorted(runtime_policy.get("allow", [])),
@@ -384,6 +387,65 @@ def isolated_larva_env(
     monkeypatch.delenv("HARNESS_HOST_ID", raising=False)
     monkeypatch.delenv("HARNESS_OVERLAY_DIR", raising=False)
     return {"home": home, "larva_home": larva_home, "pi_dir": pi_dir}
+
+
+def test_can_spawn_allowlist_canonicalization_validation_and_cli_parity(
+    tmp_path: Path, isolated_larva_env: dict[str, Path]
+) -> None:
+    repo = _write_fixture_repo(
+        tmp_path / "repo",
+        agents_yaml=(
+            "thinking: medium\n"
+            "agents:\n"
+            "  lead:\n"
+            "    model: architect\n"
+            "  auditor:\n"
+            "    model: auditor_deep\n"
+            "  planner:\n"
+            "    model: auditor_graph\n"
+        ),
+        personas={
+            "lead.md": (
+                "---\n"
+                "description: Lead with allowlist.\n"
+                "can_spawn: [planner, auditor, planner]\n"
+                "tools:\n"
+                "  deny: [vectl_vectl_mutate]\n"
+                "---\n"
+                "Lead prompt.\n"
+            ),
+            "auditor.md": (
+                "---\ndescription: Auditor.\ncan_spawn: false\ntools:\n  allow: [read]\n---\nAuditor.\n"
+            ),
+            "planner.md": (
+                "---\ndescription: Planner.\ncan_spawn: false\ntools:\n  allow: [read]\n---\nPlanner.\n"
+            ),
+        },
+    )
+    config = module.load_configuration(repo, None)
+    assert config.active["lead"].spec["can_spawn"] == ["auditor", "planner"]
+
+    registry = module.Registry(
+        module._larva_command(),
+        managed_state_path=module.managed_personas_path(isolated_larva_env["larva_home"]),
+    )
+    registry.sync(config, prune=True)
+    registry.check(config)
+    fetched = registry.request("persona", "get", "lead")
+    assert fetched["can_spawn"] == ["auditor", "planner"]
+
+    for bad_spawn in ("[]", "[lead]", "[nonexistent]", "42", '"auditor"'):
+        bad_repo = _write_fixture_repo(
+            tmp_path / f"bad-{abs(hash(bad_spawn))}",
+            agents_yaml="thinking: medium\nagents:\n  lead: fast\n",
+            personas={
+                "lead.md": (
+                    f"---\ndescription: Bad.\ncan_spawn: {bad_spawn}\ntools:\n  allow: [read]\n---\nBad.\n"
+                )
+            },
+        )
+        with pytest.raises(ValueError):
+            module.load_configuration(bad_repo, None)
 
 
 def test_real_cli_put_get_list_and_variant_markdown_selection(
