@@ -274,11 +274,35 @@ def test_active_reviewers_cannot_spawn_and_retired_personas_stay_removed() -> No
         frontmatter = yaml.safe_load(
             _active_path(persona_id, config).read_text().split("---", 2)[1]
         )
-        expected_can_spawn = persona_id in SPAWNING_PERSONAS
-        assert frontmatter["can_spawn"] is expected_can_spawn, persona_id
+        can_spawn = frontmatter["can_spawn"]
+        if persona_id in NON_SPAWNING_PERSONAS:
+            assert can_spawn is False, persona_id
+        else:
+            assert can_spawn is True or (
+                isinstance(can_spawn, list)
+                and len(can_spawn) > 0
+                and all(isinstance(target, str) and target in agents for target in can_spawn)
+            ), persona_id
         denied = set((frontmatter.get("tools") or {}).get("deny") or ())
         if persona_id in NON_SPAWNING_PERSONAS and FILESYSTEM_WRITE_TOOLS <= denied and persona_id != "vectl-planner":
             readonly_non_spawning.add(persona_id)
+
+    architect_spawn = yaml.safe_load(
+        _active_path("software-architect", agents["software-architect"]).read_text().split("---", 2)[1]
+    )["can_spawn"]
+    assert isinstance(architect_spawn, list)
+    assert set(architect_spawn).isdisjoint(
+        {
+            "software-engineer",
+            "frontend-engineer",
+            "devops-engineer",
+            "embedded-firmware-engineer",
+            "senior-engineer",
+            "principal-engineer",
+            "executor",
+            "software-architect",
+        }
+    )
 
     assert _ACTIVE_READONLY_REVIEWERS == readonly_non_spawning
 

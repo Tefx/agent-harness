@@ -156,6 +156,19 @@ def _level(value: Any, label: str) -> str:
     return value
 
 
+def _can_spawn(value: Any, label: str) -> bool | list[str]:
+    if isinstance(value, bool):
+        return value
+    if not isinstance(value, list) or not (1 <= len(value) <= 100):
+        raise ValueError(f"{label} requires boolean can_spawn or a list of 1 to 100 persona IDs")
+    seen: list[str] = []
+    for entry in value:
+        ident = _identifier(entry, f"{label}.can_spawn target")
+        if ident not in seen:
+            seen.append(ident)
+    return sorted(seen)
+
+
 def resolve_host_id(pi_dir: Path | None = None) -> str | None:
     """Resolve the optional host identifier from HARNESS_HOST_ID or <pi_dir>/.host-id."""
     env_value = os.environ.get("HARNESS_HOST_ID")
@@ -369,9 +382,9 @@ def load_configuration(
             raise ValueError(f"Missing YAML frontmatter: {name}.md")
         frontmatter = _mapping(yaml.safe_load(first[4:]), name)
         description = frontmatter.get("description")
-        spawn = frontmatter.get("can_spawn")
-        if not isinstance(description, str) or not description.strip() or not isinstance(spawn, bool):
-            raise ValueError(f"{name}.md requires a description and boolean can_spawn")
+        if not isinstance(description, str) or not description.strip():
+            raise ValueError(f"{name}.md requires a non-empty description")
+        spawn = _can_spawn(frontmatter.get("can_spawn"), name)
         prompt_body = remainder.strip()
         if not prompt_body:
             raise ValueError(f"{name}.md requires a non-empty prompt body")
@@ -413,6 +426,15 @@ def load_configuration(
             thinking[ident] = _level(config["thinking"], ident)
         if "tool_policy" in config:
             tools[ident] = pi_runtime_policy(_tool_policy(config["tool_policy"], ident))
+    all_known = set(active) | set(excluded) | set(external_ids)
+    for ident, persona in active.items():
+        spawn_targets = persona.spec["can_spawn"]
+        if isinstance(spawn_targets, list):
+            if ident in spawn_targets:
+                raise ValueError(f"{ident}: can_spawn allowlist must not include self ({ident!r})")
+            unknown = sorted(set(spawn_targets) - all_known)
+            if unknown:
+                raise ValueError(f"{ident}: can_spawn names unknown persona ID(s): {unknown}")
     return Configuration(
         active,
         {"schema_version": 1, "default": default, "personas": thinking},
