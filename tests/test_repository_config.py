@@ -217,9 +217,12 @@ def test_bounded_entropy_prompt_caps_and_dse_conservation_contracts() -> None:
         "dse-closure",
         "harness-rsi",
         "system-rewrite",
+        "ui-craft",
     }
     skill_paths = {p.parent.name: p for p in (ROOT / "skills").glob("*/SKILL.md")}
     assert set(skill_paths) == expected_skills
+    ui_craft_profiles = {p.stem for p in (ROOT / "skills" / "ui-craft" / "profiles").glob("*.md")}
+    assert ui_craft_profiles == {"agentic-ax", "apple-native", "tui", "web"}
 
     prompt_paths = sorted((ROOT / "pi" / "prompts").glob("*.md"))
     assert {p.stem for p in prompt_paths} == {
@@ -229,6 +232,8 @@ def test_bounded_entropy_prompt_caps_and_dse_conservation_contracts() -> None:
         "issue-sweep",
         "plan-dispatch",
         "rsi",
+        "ui-design",
+        "ui-review",
     }
     for prompt_path in prompt_paths:
         text = prompt_path.read_text()
