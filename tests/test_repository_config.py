@@ -290,19 +290,7 @@ def test_active_reviewers_cannot_spawn_and_retired_personas_stay_removed() -> No
     architect_spawn = yaml.safe_load(
         _active_path("software-architect", agents["software-architect"]).read_text().split("---", 2)[1]
     )["can_spawn"]
-    assert isinstance(architect_spawn, list)
-    assert set(architect_spawn).isdisjoint(
-        {
-            "software-engineer",
-            "frontend-engineer",
-            "devops-engineer",
-            "embedded-firmware-engineer",
-            "senior-engineer",
-            "principal-engineer",
-            "executor",
-            "software-architect",
-        }
-    )
+    assert architect_spawn is True
 
     assert _ACTIVE_READONLY_REVIEWERS == readonly_non_spawning
 
