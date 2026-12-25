@@ -158,6 +158,11 @@ def test_baseline_slots_and_active_personas() -> None:
         assert not _permits(policy, "mcp__vectl__vectl_claim"), ident
         assert not _permits(policy, "mcp__vectl__vectl_mutate"), ident
 
+    planner_spec = config.active["vectl-planner"].spec["tools"]
+    assert planner_spec["expose"] == ["mcp__vectl__*"]
+    assert "mcp__vectl__vectl_claim" in planner_spec["deny"]
+    assert "mcp__vectl__vectl_mutate" not in planner_spec["deny"]
+
 
 def test_partial_overlays_and_external_personas(tmp_path: Path) -> None:
     repo = _write_fixture_repo(

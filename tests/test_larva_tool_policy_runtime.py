@@ -1,7 +1,7 @@
-"""Integration tests against Larva 0.12's real CLI and Pi extension.
+"""Integration tests against Larva 0.13's real CLI and Pi extension.
 
 Run with LARVA_PI_EXTENSION=/absolute/path/to/dist/pi-extension.js (and optional
-LARVA_CLI=/absolute/path/to/dist/cli.mjs) or with npm:pi-larva@^0.12.0 installed
+LARVA_CLI=/absolute/path/to/dist/cli.mjs) or with npm:pi-larva@^0.13.0 installed
 under PI_CODING_AGENT_DIR. Uses isolated temporary LARVA_HOME and
 PI_CODING_AGENT_DIR fixtures; never touches ~/.larva, ~/.pi/agent, or models.
 """
@@ -21,12 +21,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def _write_fixture_repo(repo: Path) -> None:
     (repo / "agents").mkdir(parents=True)
-    gate_entry = yaml.safe_load((ROOT / "agents.yaml").read_text())["agents"]["gate-reviewer"]
+    agents_cfg = yaml.safe_load((ROOT / "agents.yaml").read_text())["agents"]
+    gate_entry = agents_cfg["gate-reviewer"]
     gate_variant = gate_entry.get("variant", "default") if isinstance(gate_entry, dict) else "default"
     gate_file = "gate-reviewer.md" if gate_variant == "default" else f"gate-reviewer.{gate_variant}.md"
+    planner_entry = agents_cfg["vectl-planner"]
+    planner_variant = planner_entry.get("variant", "default") if isinstance(planner_entry, dict) else "default"
+    planner_file = "vectl-planner.md" if planner_variant == "default" else f"vectl-planner.{planner_variant}.md"
     (repo / "models.yaml").write_text(
         "default: fixture/model\n"
         "auditor_deep: fixture/model\n"
+        "auditor_graph: fixture/model\n"
     )
     (repo / "agents.yaml").write_text(
         "thinking: medium\n"
@@ -36,9 +41,11 @@ def _write_fixture_repo(repo: Path) -> None:
         "  writer: {model: default, thinking: medium}\n"
         "  deny-reader: {model: default, thinking: medium}\n"
         f"  gate-reviewer: {{model: auditor_deep, variant: {gate_variant}, thinking: high}}\n"
+        f"  vectl-planner: {{model: auditor_graph, variant: {planner_variant}, thinking: high}}\n"
         "  mcp-only: {model: default, thinking: low}\n"
     )
     shutil.copyfile(ROOT / "agents" / gate_file, repo / "agents" / gate_file)
+    shutil.copyfile(ROOT / "agents" / planner_file, repo / "agents" / planner_file)
     specs = {
         "reader": ("Read-only fixture.", {"allow": ["read"]}),
         "source-reader": ("Source reader fixture.", {"allow": ["read", "grep"]}),
@@ -116,11 +123,11 @@ export default function (pi) {
   for (const name of [
     "nunc_memory_read", "nunc_memory_patch",
     "mcp__demo__lookup", "mcp__demo__mutate",
-    "mcp__vectl__vectl_status", "mcp__vectl__vectl_mutate",
+    "mcp__vectl__vectl_status", "mcp__vectl__vectl_mutate", "mcp__vectl__vectl_claim",
   ]) {
     pi.registerTool({
       name, label: name, description: `Fixture ${name}`,
-      ...(name === "mcp__vectl__vectl_mutate" || name === "mcp__demo__mutate" ? { exposure: "deferred" } : {}),
+      ...(name === "mcp__vectl__vectl_mutate" || name === "mcp__vectl__vectl_claim" || name === "mcp__demo__mutate" ? { exposure: "deferred" } : {}),
       parameters: { type: "object", properties: {} },
       async execute() { return { content: [{ type: "text", text: `ok:${name}` }], details: { name } }; },
     });
@@ -226,6 +233,18 @@ for (const id of ["reader", "source-reader", "writer", "deny-reader", "gate-revi
     assert.match(JSON.stringify(nestedVectlWrite), /LARVA_TOOL_DENIED/);
   });
 }
+
+await runRole("vectl-planner", async (session, invoke) => {
+  const plannerActive = session.getActiveToolNames();
+  assert.ok(plannerActive.includes(vectlWrite), "vectl-planner must pre-expose deferred mcp__vectl__vectl_mutate via tools.expose");
+  assert.ok(plannerActive.includes(vectlRead), "vectl-planner must retain mcp__vectl__vectl_status");
+  assert.ok(plannerActive.includes("tool_search"), "vectl-planner must retain tool_search fail-open fallback");
+  assert.equal((await invoke(vectlWrite)).isError, false, "vectl-planner must invoke pre-exposed mcp__vectl__vectl_mutate directly");
+  for (const denied of ["write", "mcp__vectl__vectl_claim"]) {
+    assert.equal(plannerActive.includes(denied), false, `vectl-planner must exclude denied ${denied} despite tools.expose`);
+    assert.equal((await invoke(denied)).isError, true, `vectl-planner must deny ${denied}`);
+  }
+});
 
 await runRole("mcp-only", async (session, invoke) => {
   const mcpActive = session.getActiveToolNames();

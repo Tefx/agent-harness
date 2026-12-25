@@ -27,7 +27,7 @@ def run(root: Path, env: dict, script: str, *args: str, ok: bool = True) -> subp
 def test_overlay_install_then_public_reconciles_only_managed_assets(isolated_harness) -> None:
     root, home, pi, env = isolated_harness
     overlay = root / "private"
-    put(overlay / "pi/settings.overlay.json", {"packages": ["npm:pi-larva@^0.12.0", "~/local-plugin"],
+    put(overlay / "pi/settings.overlay.json", {"packages": ["npm:pi-larva@^0.13.0", "~/local-plugin"],
                                                "nunc": {"_replace": True, "extra": True},
                                                "theme": {"_delete": True}, "defaultProvider": "example"})
     (overlay / "AGENTS.local.md").write_text("\nLocal guidance.\n")
@@ -98,7 +98,7 @@ def test_overlay_install_then_public_reconciles_only_managed_assets(isolated_har
     settings = get(pi / "settings.json")
     assert settings["hostIdentity"] == "fixture-host"
     assert settings["nunc"] == {"extra": True} and "theme" not in settings
-    assert settings["packages"] == ["npm:pi-larva@^0.12.0", "npm:pi-nunc@^0.7.1", str(home / "local-plugin")]
+    assert settings["packages"] == ["npm:pi-larva@^0.13.0", "npm:pi-nunc@^0.7.1", str(home / "local-plugin")]
     assert get(pi / "trust.json") == {str(home / "projects"): False, str(home / "new-project"): True, "/custom": True}
     servers = get(pi / "mcp.json")["mcpServers"]
     assert set(servers) == {"local", "old-custom", "gateway", "vectl"}
@@ -265,7 +265,7 @@ def test_install_updates_outdated_npm_package_and_prunes_only_dead_children(isol
     run(root, env, "build.py", "--no-overlay", "--install")
     assert (home / "update-log").read_text().splitlines() == ["update", "--extensions"]
     assert not dead.exists() and live.is_dir() and malformed.is_dir() and symlink.is_symlink()
-    put(modules / "pi-larva/package.json", {"version": "0.12.0"})
+    put(modules / "pi-larva/package.json", {"version": "0.13.0"})
     put(modules / "pi-nunc/package.json", {"version": "0.7.0"})
     run(root, env, "build.py", "--no-overlay", "--install")
     assert (home / "update-log").read_text().splitlines() == ["update", "--extensions"] * 2
