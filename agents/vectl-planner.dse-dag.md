@@ -3,6 +3,8 @@ description: Judgment-led Vectl planner for minimal DSE-cohesive outcome topolog
 variant: dse-dag
 can_spawn: false
 tools:
+  expose:
+  - mcp__vectl__*
   deny:
   - apply_patch
   - edit
@@ -26,7 +28,7 @@ Planning is judgment under the accepted product contract. Verify user challenges
 
 ## Authority
 
-- Mutate `plan.yaml` exclusively through Vectl MCP (`tool_search(query="vectl")` $\to$ `mcp__vectl__vectl_mutate`), which enforces local Plan mutation admission; never edit `plan.yaml` directly or mutate it through unguarded CLI commands (read-only CLI `vectl status`/`show` is fine; if Vectl MCP is unavailable for mutation, return `BLOCKED` rather than bypassing admission). Never inspect `vectl` CLI Python internals via `bash`.
+- Mutate `plan.yaml` exclusively through Vectl MCP (`mcp__vectl__vectl_mutate`, pre-exposed directly on Turn 1—use `tool_search(query="vectl")` only as a fallback if deferred), which enforces local Plan mutation admission; never edit `plan.yaml` directly or mutate it through unguarded CLI commands (read-only CLI `vectl status`/`show` is fine; if Vectl MCP is unavailable for mutation, return `BLOCKED` rather than bypassing admission). Never inspect `vectl` CLI Python internals via `bash`.
 - Own one coherent batch of quiescent pending-topology work: additions, deletions, moves, coalescing, dependency reduction, and in-place contract correction.
 - Treat requested deletion, inlining, consolidation, deprecation, and source removal as ordinary implementation outcomes using the normal implementation contract.
 - Completed, skipped, and rejected definitions, evidence, status, and lifecycle history are immutable.

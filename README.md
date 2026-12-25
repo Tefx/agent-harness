@@ -72,7 +72,7 @@ uv sync --locked --group dev
 ./install.sh
 ```
 
-`./install.sh` compiles Public Core (and an optional `private/` overlay) into `.build/`, deploys managed artifacts into `~/.pi/agent/` and `$LARVA_HOME` (default `~/.larva`) via per-destination atomic replacement, invokes `pi update --extensions` when online and a configured package (`pi-larva@^0.12.0`, `pi-nunc@^0.7.1`) needs installation or upgrade (Vectl [`vectl>=0.9.4`](https://github.com/Tefx/vectl) is configured in `mcp.json` to launch via `uvx`), and synchronizes persona definitions via `scripts/sync_larva.py --prune`. Run `/reload` inside open Pi sessions to pick up changes immediately without interrupting active subagents or reminders.
+`./install.sh` compiles Public Core (and an optional `private/` overlay) into `.build/`, deploys managed artifacts into `~/.pi/agent/` and `$LARVA_HOME` (default `~/.larva`) via per-destination atomic replacement, invokes `pi update --extensions` when online and a configured package (`pi-larva@^0.13.0`, `pi-nunc@^0.7.1`) needs installation or upgrade (Vectl [`vectl>=0.9.4`](https://github.com/Tefx/vectl) is configured in `mcp.json` to launch via `uvx`), and synchronizes persona definitions via `scripts/sync_larva.py --prune`. Run `/reload` inside open Pi sessions to pick up changes immediately without interrupting active subagents or reminders.
 
 > **File ownership & offline deployment**:
 > - **Merged / preserved**: `settings.json` (unmanaged top-level host keys kept), `mcp.json` (unmanaged servers preserved; legacy `mcp-adapter.json` backed up to `mcp-adapter.json.bak.*`), `trust.json` (only merged when an overlay provides `pi/trust.seed.json`, existing decisions win), plus credentials (`auth.json`, `mcp-auth.json`), sessions, and unmanaged skills/prompts/extensions.
@@ -128,7 +128,7 @@ Setting `disable-model-invocation: true` in `SKILL.md` frontmatter restricts a s
 
 ### 3. Interactive Runtime, Package & Host Commands
 
-Installed extensions (`pi/extensions/`), `pi-larva@^0.12.0`, `pi-nunc@^0.7.1`, and Pi provide interactive session controls:
+Installed extensions (`pi/extensions/`), `pi-larva@^0.13.0`, `pi-nunc@^0.7.1`, and Pi provide interactive session controls:
 
 | Command | Source | Usage |
 |---|---|---|
