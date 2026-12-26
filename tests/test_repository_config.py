@@ -229,6 +229,7 @@ def test_bounded_entropy_prompt_caps_and_dse_conservation_contracts() -> None:
         "cs-review",
         "delta-review",
         "explore",
+        "fix",
         "issue-sweep",
         "plan-dispatch",
         "rsi",
