@@ -1,23 +1,36 @@
 ---
 name: dse-closure
 description: >-
-  Local subgraph expansion and DSE closure engine (Delta F -> U(Delta F)).
-  Sweeps symptom root-cause siblings (/issue-sweep) and audits incremental git
-  diffs, recent commits, or in-session patch proposals with their 1-hop
-  dependency and peer-family subgraph (/delta-review) through trust-boundary
-  grounding, downward-projection de-bloat (Pi_down), and 4-Bucket Surface-ROI Triage.
+  Composable 6-step troubleshooting, root-cause verification, sibling closure,
+  and incremental diff audit engine (/fix, /issue-sweep, /delta-review, and
+  natural-language auto-routing). Verifies symptoms in their native modality
+  (UI screenshots, live probes, or quantitative benchmarks), falsifies root
+  causes and separates implementation vs. design defects, sweeps same-mechanism
+  siblings across U(Delta F) x {D, S, E}, enforces confirm-before-plan-and-dispatch,
+  and re-verifies with the original ground-truth check.
 ---
 
-# DSE Subgraph Expansion & Closure Engine (`/issue-sweep` · `/delta-review`)
+# DSE Troubleshooting, Root-Cause Verification & Closure Engine (`/fix` · `/issue-sweep` · `/delta-review`)
 
-Execute this local subgraph closure protocol ($\mathcal{O}(|\mathcal{U}(\Delta F)|)$) whenever auditing an incremental `git diff`, recent substantive commit batch, or narrow in-session analysis/patch proposal (`/delta-review`), or sweeping a reported runtime symptom (`/issue-sweep`). **Do not rubber-stamp a prior conclusion, judge from a diff peephole, or stop early to save turns.** Complete all 4 steps across $\mathcal{U}(\Delta F)$, applying `<project_context>` `AGENTS.md` Laws I–III and Chapter 4:
+Execute this composable local-closure protocol ($\mathcal{O}(|\mathcal{U}(\Delta F)|)$) whenever diagnosing or fixing a reported runtime, visual/UI, or quantitative/performance symptom (via natural language, `/fix`, or `/issue-sweep`), or auditing an incremental `git diff`, recent commit batch, or in-session patch proposal (`/delta-review`). **Do not rubber-stamp a prior conclusion, act on an unverified root-cause guess, judge from a diff peephole, or stop early to save turns.** Scale ceremony proportionally to bug complexity (for trivial single-file syntax/type/test failures already unambiguously witnessed by a compiler/test traceback, verify directly, check 1-hop siblings, fix, and re-run without unnecessary subagent overhead), applying `<project_context>` `AGENTS.md` Laws I–III and Chapter 4:
 
-1. **Step 1 — Seed Extraction ($\Delta F$), Full-Unit Reading & Trust-Boundary Grounding**:
-   - Identify seed symbols, changed hunks (`git diff` / `git diff <base>..HEAD`), or symptom locus $\Delta F$. Read every seed and coupled production module in contiguous blocks (`offset=1, limit=2000`, batching truncated slices in parallel) covering file-head base helpers and complete enclosing units (`entry..exit`). Use read-only `bash` for revision diffs, packaged artifact/digest checks, or lightweight counterfactual micro-probes (`python3`/`node`).
-   - Calibrate boundaries across `AGENTS.md` Law I's three tiers ($\partial \mathcal{S}_{\text{untrusted}}$, $\partial \mathcal{S}_{\text{local-coop}}$, and $\mathcal{S}_{\text{int}}$; discard internal monkey-patching/reflection probes as `[REJECT_SYNTHETIC]`) and stay within the native execution substrate and operational envelope.
+0. **Step 0 — Grounded Reproduction & Native-Modality Verification (Symptoms · UI · Performance)**:
+   - Before theorizing or editing, verify the reported symptom in its **native observation modality** (for `/delta-review`, resolve the exact `git diff` / commit range seed instead):
+     - *Visual / UI / interaction symptoms*: inspect supplied or newly captured rendered multi-state screenshots (`read` PNGs, pairing `~/.pi/agent/skills/ui-craft/SKILL.md` and read-only `uiux-auditor` when multi-surface visual critique is warranted)—never guess visual layout from source code alone;
+     - *Runtime / behavioral / hardware / environment symptoms*: run a minimal live reproducer or read-only runtime probe;
+     - *Performance / compression / latency / token-cost symptoms*: measure real same-workload baseline numbers (and compare against a known-good baseline commit/prototype on regressions) rather than estimating from code alone.
+   - If verification disproves the claimed defect or proves negligible impact, **Hold** honestly with the observed evidence and stop without editing.
 
-2. **Step 2 — 1-Hop Subgraph Expansion ($\Delta F \to \mathcal{U}(\Delta F)$) & Law II Gauge Census ($\Delta \mathcal{H}_{\text{surface}} \le 0$)**:
-   Expand 1 hop via `codegraph_explore` or `grep` without scanning unrelated subsystems, and list all files and symbols in the closed subgraph:
+1. **Step 1 — Full-Unit Root-Cause Discovery, Causal Verification & Fault Classification**:
+   - Read every implicated seed and coupled production module in contiguous blocks (`offset=1, limit=2000`, batching truncated slices in parallel) covering file-head base helpers and complete enclosing units (`entry..exit`), calibrated across `AGENTS.md` Law I's three trust tiers ($\partial \mathcal{S}_{\text{untrusted}}$, $\partial \mathcal{S}_{\text{local-coop}}$, $\mathcal{S}_{\text{int}}$; discard internal monkey-patching/reflection probes as `[REJECT_SYNTHETIC]`) within the native execution substrate and operational envelope.
+   - **Verify causality before sweeping or patching**: prove via a minimal counterfactual check, log/baseline comparison, or targeted micro-probe that the hypothesized mechanism actually causes the observed symptom (never sweep or patch on an unverified guess; for perf/cost issues, establish real relative impact first to verify whether changing it is worthwhile).
+   - **Classify the proven root cause explicitly**:
+     - *Implementation defect*: also diagnose **why existing tests/checks passed green** (`Project Harness Gap`) so remediation closes the test/observation blind spot;
+     - *Design / architectural defect* (or recurring patch-fatigue seam where incremental patches keep breaking): **stop patching**—surface the architectural root cause and escalate to redesign/refactor options for user approval;
+     - *Cross-repo / external / environment defect*: separate repository/host ownership cleanly so fixes never land in the wrong repository.
+
+2. **Step 2 — 1-Hop Same-Mechanism Sibling Sweep ($\Delta F \to \mathcal{U}(\Delta F)$) & Law II Gauge Census ($\Delta \mathcal{H}_{\text{surface}} \le 0$)**:
+   Expand 1 hop via `codegraph_explore` or `grep` around the **proven root-cause mechanism** (not superficial symptoms, and without scanning unrelated subsystems; when UI + code interact, combine multi-surface visual inspection with code sibling sweep automatically), listing all files and symbols in the closed subgraph:
    $$\mathcal{U}(\Delta F) = \{\text{Producers/Revokers } P_i,\; \text{Horizontal Siblings } M_1..M_p,\; \text{Shared Substrate \& Complement Callers } D(H_{\text{shared}}) \setminus D_{\text{sub}},\; \text{1-Hop Consumers } C_j,\; \text{Test Cone } \mathcal{C}_{\text{test}}(\Delta F)\}$$
    Inventory all **Law II two-sided dimensionality violations** (`[SIMPLICITY / DE-BLOAT]` gauge redundancy, fragile secondary mechanisms, bespoke/shadow sub-engines replaceable via $\Pi_{\downarrow}$, plus semantic conflation `[CONTRACT / WIRE]`). **Mandatory Sum-Type Collapse Trigger**: whenever $\ge 3$ call sites or $\ge 2$ repair rounds reconstruct the same entity state from scattered primitives, forbid syncing predicates across call sites ($\Pi_{\uparrow}$) and collapse into one exhaustive `enum`/predicate in `Bucket 2` first. **Single-Pass Ownership vs. Delegation**: audit $|\mathcal{U}(\Delta F)| \le 200\text{ KB}$ directly in **one cohesive single-owner pass** (never read all files in the parent and then also spawn `pathway-auditor` / `structural-auditor` to re-read the same files); dispatch parallel auditors by canonical `persona_id` (skipping `larva_personas`, without pre-reading their slice files) **only** when `can_spawn: true` AND the implicated subgraph exceeds `200 KB` across independent subsystems.
 
@@ -37,4 +50,9 @@ Execute this local subgraph closure protocol ($\mathcal{O}(|\mathcal{U}(\Delta F
    Declare **`CONVERGED`** internally when `Bucket 1` and `Bucket 2` are empty (even with `Bucket 3` observations). **Separate Internal Triage from Human-Facing Presentation (`AGENTS.md` Ch. 5)**:
    - *Human-facing reports*: open with a brief plain-language summary of the proven cause (or clean verdict), concrete runtime/user consequences, and any gap between static/synthetic evidence and real-environment testing; follow with a compact 4-column Markdown table using plain-language priority/action labels (`Must fix`, `Simplify`, `Low priority`) and exact `path:line` anchors (`| # | Priority · Action & Location | Problem & Real-World Impact | Required Outcome & Smallest Fix |`, stating the required outcome first in column 4, zero verbatim code blocks) plus a brief `Scope & Unverified Gaps` note. Do **not** expose raw internal harness tags, symbols, or ceremony (`Bucket 1..4`, `$\Pi_\downarrow$`, `Law I–IV`, `Subgraph Coverage Receipt`, `HOLD/REVISE/SPLIT`) in human-facing prose unless explicitly requested.
    - *Agent/plan handoffs or explicit raw-ledger requests*: retain exact structured tags (`Bucket 1..4`, `[REPAIR_REGRESSION]`, `[UNCLOSED_ORIGINAL]`, `Subgraph Coverage Receipt`).
-   Stop after emitting the report unless `fix` is authorized. When fixing, **project downward first ($\Pi_{\downarrow}$)** (deleting/flattening secondary mechanisms, duplicates, and dead aliases while updating all `src/` and `tests/` caller imports), then close $\mathcal{M}(\Delta P) = [\mathcal{F}_0]_{\text{code}} \times [\mathcal{X}_0]_{\text{domain}} \times \mathcal{C}_{\text{test}}(\Delta F)$ in one cohesive pass.
+   Stop after emitting the report when **read-only** (`read-only` / no write authorization) **OR** when triage exposes a **design/architectural defect requiring redesign**, **product ambiguity**, or **Tier 2 scale requiring Vectl `plan-and-dispatch`** (present a crisp confirmation brief with verified findings, scope, and recommended route, and wait for explicit user approval—**never** auto-invoke `vectl-planner` or Vectl dispatch without user confirmation).
+
+5. **Step 5 — Role-Aware Subtractive Remediation ($\Pi_{\downarrow} \land \mathcal{M}(\Delta P)$) & Same-Modality Re-Verification**:
+   When write/fix is authorized and scope is a verified, unambiguous **Tier 1 implementation defect** ($\le 5\text{–}6$ mutable production files, no active Vectl claim/concurrent writer):
+   - **Project downward first ($\Pi_{\downarrow}$)** (deleting/flattening secondary mechanisms, duplicates, and dead aliases while updating all `src/` and `tests/` caller imports), then close $\mathcal{M}(\Delta P) = [\mathcal{F}_0]_{\text{code}} \times [\mathcal{X}_0]_{\text{domain}} \times \mathcal{C}_{\text{test}}(\Delta F)$ in one cohesive pass—directly in an engineer session, or from `software-architect` via one fitting specialist (for small coupled code+UI bugs, either one `senior-engineer` with `[REQUIRES_SKILL: ui-craft]` or a strict sequential handoff `software-engineer` $\to$ `frontend-engineer` in one clean checkout; never parallel dual-writers).
+   - **Same-Modality Re-Verification & Anti-Escape Test**: verify the fix using the **exact ground-truth modality from Step 0** (re-run the real runtime reproducer, inspect before/after rendered screenshots via `read`, or re-run the same-workload benchmark—never trusting pre-existing unit tests alone) and add the minimal discriminating regression test closing the Step 1 blind spot.
