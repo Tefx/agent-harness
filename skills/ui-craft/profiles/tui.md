@@ -13,4 +13,4 @@ Load this slice when designing, building, or critiquing interactive Terminal UIs
 - Guarantee clean terminal restoration (alternate screen exit, cursor visibility, mouse-mode teardown) on normal exit, `SIGINT`/`SIGTERM`, and unhandled errors.
 
 ## Verification
-- Capture real PTY renders across narrow (`80x24`) and standard (`120x36`) sizes with realistic dense, duplicate-title, CJK, and long-ID fixtures (verifying error/pending emphasis survives narrow truncation and exporting SVG/PNG frames when inspecting visually) rather than relying solely on raw ANSI string substring checks.
+- Capture real PTY renders across narrow (`80x24`) and standard (`120x36`) sizes with realistic dense, duplicate-title, CJK, and long-ID fixtures (verifying error/pending emphasis survives narrow truncation and exporting SVG/PNG frames when inspecting visually—e.g., via `node ~/.pi/agent/scripts/ui_verify.mjs tui --cmd "<cmd>" --cols 80 --rows 24 --theme dark --out <tui.png>` when installed) rather than relying solely on raw ANSI string substring checks.
