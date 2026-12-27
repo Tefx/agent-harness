@@ -648,8 +648,8 @@ def install(root: Path, overlay: Path | None, home: Path, pi_dir: Path, output: 
     rendered_mcp = read_json(output / "mcp.json")
     if "vectl" in _object(rendered_mcp.get("mcpServers", {}), "mcpServers"):
         install_vectl_plan_admission_adapter(scripts / ADAPTER, pi_dir / "scripts" / ADAPTER, output / "mcp.json")
-    validator = "review_report_validator.py"
-    _atomic_replace_file(pi_dir / "scripts" / validator, (scripts / validator).read_bytes(), 0o755)
+    for script_name in ("review_report_validator.py", "ui_verify.mjs"):
+        _atomic_replace_file(pi_dir / "scripts" / script_name, (scripts / script_name).read_bytes(), 0o755)
     manifest: dict[str, Any] = {}
     count = install_pi_mcp_config(pi_dir, output / "mcp.json", previous_mcp)
     for name, directory in paths.items():
