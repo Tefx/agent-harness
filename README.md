@@ -208,7 +208,7 @@ Every role in `agents.yaml` binds to one of seven semantic slots in `models.yaml
 | `architect` | Long-horizon system architecture, outcome sign-off, multimodal design contracts | `google-vertex/gemini-4-neon` |
 | `frontier` | Scientific/mathematical derivation, stateful hardware & cross-stack synthesis, technical escalation | `openai/gpt-6.3-astra` |
 | `coder` (`default`) | Domain implementation, runtime verification, contract parity | `openai/gpt-6.2-sol` |
-| `auditor_deep` | Long-context vertical pathway, UI/UX, and phase-gate audits | `openrouter/openai/gpt-6.2-sol` |
+| `auditor_deep` | Vertical pathway, UI/UX, and phase-gate audits | `openai/gpt-6.2-sol` |
 | `auditor_graph` | Horizontal consistency matrices, DAG planning | `google-vertex/gemini-4-neon` |
 | `fast` | Low-latency orchestration, general routing, scoped execution | `google-vertex/gemini-helium` |
 
