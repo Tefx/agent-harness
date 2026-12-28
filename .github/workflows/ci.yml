@@ -11,7 +11,7 @@ permissions:
 env:
   PI_VERSION: "1.11.0"
   PI_LARVA_VERSION: "0.13.0"
-  PI_NUNC_VERSION: "0.7.1"
+  PI_NUNC_VERSION: "0.7.2"
 
 jobs:
   verify:
