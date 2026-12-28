@@ -27,6 +27,8 @@
           "contextWindow": 1048576,
           "maxTokens": 65536,
           "compat": {
+            "thinkingConfig": "level",
+            "requiresToolCallId": true,
             "supportsStrictMode": true
           },
           "inputLimits": {

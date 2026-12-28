@@ -4,16 +4,16 @@
     "enabled": true,
     "modelOverrides": {
       "google-vertex/gemini-4-carbon": {
-        "reserveTokens": 680000
+        "reserveTokens": 800000
       },
       "google-vertex/gemini-4-hydrogen": {
-        "reserveTokens": 680000
+        "reserveTokens": 800000
       },
       "google-vertex/gemini-4-neon": {
-        "reserveTokens": 680000
+        "reserveTokens": 800000
       },
       "google-vertex/gemini-helium": {
-        "reserveTokens": 680000
+        "reserveTokens": 800000
       },
       "openai/gpt-6.1-sol": {
         "reserveTokens": 32000
@@ -28,28 +28,28 @@
         "reserveTokens": 144000
       },
       "openrouter/google/gemini-4-carbon": {
-        "reserveTokens": 680000
+        "reserveTokens": 800000
       },
       "openrouter/google/gemini-4-hydrogen": {
-        "reserveTokens": 680000
+        "reserveTokens": 800000
       },
       "openrouter/google/gemini-4-neon": {
-        "reserveTokens": 680000
+        "reserveTokens": 800000
       },
       "openrouter/google/gemini-helium": {
-        "reserveTokens": 680000
+        "reserveTokens": 800000
       },
       "openrouter/openai/gpt-6.1-sol": {
-        "reserveTokens": 680000
+        "reserveTokens": 800000
       },
       "openrouter/openai/gpt-6.2-astra": {
-        "reserveTokens": 680000
+        "reserveTokens": 800000
       },
       "openrouter/openai/gpt-6.2-sol": {
-        "reserveTokens": 680000
+        "reserveTokens": 800000
       },
       "openrouter/openai/gpt-6.3-astra": {
-        "reserveTokens": 680000
+        "reserveTokens": 800000
       },
       "openrouter/x-ai/grok-4.7": {
         "reserveTokens": 310000

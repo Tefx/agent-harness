@@ -24,7 +24,7 @@ import {
   type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 
-export const LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS = 260_000;
+export const LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS = 200_000;
 export const MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS = 200_000;
 export const LARGE_WINDOW_MIN_CONTEXT_TOKENS = 800_000;
 export const IDLE_COMPACT_MIN_RETIRE_TOKENS = 40_000;

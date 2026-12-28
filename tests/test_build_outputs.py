@@ -39,19 +39,19 @@ def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_
     assert settings["retry"]["maxRetries"] == 6
     assert settings["retry"]["baseDelayMs"] == 2000
     overrides = settings["compaction"]["modelOverrides"]
-    for model_key, window in (
-        ("google-vertex/gemini-4-carbon", 1_048_576),
-        ("google-vertex/gemini-4-hydrogen", 1_048_576),
-        ("google-vertex/gemini-4-neon", 1_048_576),
-        ("google-vertex/gemini-helium", 1_048_576),
-        ("openrouter/google/gemini-helium", 1_048_576),
-        ("openrouter/openai/gpt-6.1-sol", 1_050_000),
-        ("openrouter/openai/gpt-6.2-astra", 1_050_000),
-        ("openrouter/openai/gpt-6.2-sol", 1_050_000),
-        ("openrouter/openai/gpt-6.3-astra", 1_050_000),
+    for model_key, window, expected in (
+        ("google-vertex/gemini-4-carbon", 1_048_576, 248_576),
+        ("google-vertex/gemini-4-hydrogen", 1_048_576, 248_576),
+        ("google-vertex/gemini-4-neon", 1_048_576, 248_576),
+        ("google-vertex/gemini-helium", 1_048_576, 248_576),
+        ("openrouter/google/gemini-helium", 1_048_576, 248_576),
+        ("openrouter/openai/gpt-6.1-sol", 1_050_000, 250_000),
+        ("openrouter/openai/gpt-6.2-astra", 1_050_000, 250_000),
+        ("openrouter/openai/gpt-6.2-sol", 1_050_000, 250_000),
+        ("openrouter/openai/gpt-6.3-astra", 1_050_000, 250_000),
     ):
         trigger = window - overrides[model_key]["reserveTokens"]
-        assert 350_000 <= trigger <= 400_000, (model_key, trigger)
+        assert trigger == expected < 262_784, (model_key, trigger)
     assert {
         model_key: window - overrides[model_key]["reserveTokens"]
         for model_key, window in (
@@ -73,6 +73,12 @@ def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_
     ]
     assert "larva" not in settings
     assert _json(output / "models.json") == _json(root / "pi/profile/models.base.json")
+    vertex_helium = next(
+        m for m in _json(output / "models.json")["providers"]["google-vertex"]["models"]
+        if m["id"] == "gemini-helium"
+    )
+    assert vertex_helium["compat"]["thinkingConfig"] == "level"
+    assert vertex_helium["compat"]["requiresToolCallId"] is True
     mcp = _json(output / "mcp.json")["mcpServers"]
     assert set(mcp) == {"vectl"}
     assert mcp["vectl"]["exposure"] == "deferred"
