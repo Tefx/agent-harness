@@ -35,7 +35,7 @@ def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_
     assert (output / "AGENTS.md").read_bytes() == (root / "pi/AGENTS.md").read_bytes()
     settings = _json(output / "settings.base.merged.json")
     assert {"defaultProjectTrust", "enabledModels", "theme", "terminal"}.isdisjoint(settings)
-    assert settings["nunc"]["model"] == "openrouter/openai/gpt-6.1-terra:medium"
+    assert settings["nunc"]["model"] == "openai/gpt-6.1-terra:medium"
     assert settings["retry"]["maxRetries"] == 6
     assert settings["retry"]["baseDelayMs"] == 2000
     overrides = settings["compaction"]["modelOverrides"]

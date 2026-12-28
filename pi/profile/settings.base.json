@@ -68,9 +68,8 @@
   "httpIdleTimeoutMs": 1200000,
   "nunc": {
     "memoryTools": true,
-    "model": "openrouter/openai/gpt-6.1-terra:medium",
+    "model": "openai/gpt-6.1-terra:medium",
     "models": [
-      "openrouter/openai/gpt-6.1-terra:medium",
       "openai/gpt-6.1-terra:medium",
       "google-vertex/gemini-helium:low",
       "openai/gpt-6.2-sol:low",
