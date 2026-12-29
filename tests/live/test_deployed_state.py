@@ -106,7 +106,7 @@ def test_larva_registry_matches_active_source_specs(overlay: Path | None) -> Non
 
 
 def test_installed_validator_and_admission_executable() -> None:
-    for name in (ADAPTER, "review_report_validator.py"):
+    for name in (ADAPTER, "review_report_validator.py", "ui_verify.mjs"):
         installed = _regular(PI_DIR / "scripts" / name)
         assert installed.read_bytes() == (ROOT / "pi/scripts" / name).read_bytes(), name
         assert installed.stat().st_mode & stat.S_IXUSR, installed

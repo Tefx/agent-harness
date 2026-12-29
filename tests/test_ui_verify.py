@@ -14,21 +14,65 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "pi" / "scripts" / "ui_verify.mjs"
-CACHE_PW = Path.home() / ".pi" / "agent" / "cache" / "ui-verify-deps" / "node_modules" / "playwright-core"
 
 
-def _has_runtime() -> bool:
-    if shutil.which("node") is None or not CACHE_PW.is_dir():
-        return False
+def _find_playwright_module() -> Path | None:
+    candidates: list[Path] = []
+    for var in ("UI_VERIFY_PLAYWRIGHT_PATH", "PI_UI_VERIFY_DEPS_DIR"):
+        raw = (os.environ.get(var) or "").strip()
+        if raw:
+            candidates.append(Path(raw))
+    node_path = (os.environ.get("NODE_PATH") or "").strip()
+    if node_path:
+        candidates.extend(Path(part) for part in node_path.split(os.pathsep) if part)
+    pi_dir = (os.environ.get("PI_CODING_AGENT_DIR") or "").strip()
+    if pi_dir:
+        candidates.append(Path(pi_dir) / "cache" / "ui-verify-deps" / "node_modules")
+    candidates.extend(
+        (
+            Path.home() / ".pi" / "agent" / "cache" / "ui-verify-deps" / "node_modules",
+            Path.cwd() / "node_modules",
+        )
+    )
+    for base in candidates:
+        for pkg in ("playwright-core", "playwright"):
+            targets = (
+                (base,)
+                if base.name == pkg
+                else (base / pkg, base / "node_modules" / pkg)
+            )
+            for target in targets:
+                if target.is_dir():
+                    return target.resolve()
+    return None
+
+
+def _has_playwright() -> bool:
+    return _find_playwright_module() is not None
+
+
+def _has_browser() -> bool:
+    env_bin = (os.environ.get("UI_VERIFY_BROWSER") or "").strip()
+    if env_bin and Path(env_bin).exists():
+        return True
     if sys.platform == "darwin":
         return any(
             Path(p).exists()
             for p in (
                 "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
                 "/Applications/Chromium.app/Contents/MacOS/Chromium",
+                "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+                "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
             )
         )
-    return any(shutil.which(b) for b in ("chromium-browser", "chromium", "google-chrome"))
+    return any(
+        Path(f"/usr/bin/{b}").exists() or shutil.which(b)
+        for b in ("chromium-browser", "chromium", "google-chrome", "google-chrome-stable")
+    )
+
+
+def _has_runtime() -> bool:
+    return shutil.which("node") is not None and _has_playwright() and _has_browser()
 
 
 def _run_ui_verify(*args: str, ok: bool = True) -> subprocess.CompletedProcess:
@@ -56,6 +100,66 @@ def test_build_installs_ui_verify_script_without_overlay(isolated_harness) -> No
     assert installed.is_file()
     assert stat.S_IMODE(installed.stat().st_mode) == 0o755
     assert installed.read_bytes() == SCRIPT.read_bytes()
+
+
+def test_ui_verify_isolated_deps_env_and_missing_playwright_diagnostic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if shutil.which("node") is None:
+        pytest.skip("node unavailable")
+    pw_mod = _find_playwright_module()
+
+    empty_home = tmp_path / "empty-home"
+    empty_home.mkdir()
+    isolated_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("UI_VERIFY_PLAYWRIGHT_PATH", "PI_UI_VERIFY_DEPS_DIR", "NODE_PATH", "PI_CODING_AGENT_DIR")
+    }
+    isolated_env["HOME"] = str(empty_home)
+
+    # Without cached playwright-core in HOME or env, doctor reports actionable standalone install hint.
+    missing = subprocess.run(
+        ["node", str(SCRIPT), "doctor"],
+        cwd=tmp_path,
+        env=isolated_env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert missing.returncode != 0
+    missing_report = json.loads(missing.stdout)
+    assert missing_report["ok"] is False
+    err_joined = " | ".join(missing_report["errors"])
+    assert "playwright-core not found" in err_joined
+    assert "PI_UI_VERIFY_DEPS_DIR" in err_joined
+    assert "Run ./install.sh" not in err_joined
+
+    if pw_mod is None or not _has_browser():
+        pytest.skip("system Chromium or cached playwright-core unavailable")
+
+    # Pointing PI_UI_VERIFY_DEPS_DIR at an isolated prefix root (containing node_modules/playwright-core)
+    # and UI_VERIFY_NO_SANDBOX=1 resolves cleanly even with an empty HOME.
+    isolated_deps = tmp_path / "ci-ui-deps"
+    (isolated_deps / "node_modules").mkdir(parents=True)
+    (isolated_deps / "node_modules" / "playwright-core").symlink_to(pw_mod)
+    monkeypatch.setenv("HOME", str(empty_home))
+    monkeypatch.delenv("UI_VERIFY_PLAYWRIGHT_PATH", raising=False)
+    monkeypatch.delenv("NODE_PATH", raising=False)
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    monkeypatch.setenv("PI_UI_VERIFY_DEPS_DIR", str(isolated_deps))
+    assert _has_runtime() is True
+
+    doc_res = subprocess.run(
+        ["node", str(SCRIPT), "doctor"],
+        cwd=tmp_path,
+        env={**isolated_env, "PI_UI_VERIFY_DEPS_DIR": str(isolated_deps), "UI_VERIFY_NO_SANDBOX": "1"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert doc_res.returncode == 0, doc_res.stdout + doc_res.stderr
+    doc_payload = json.loads(doc_res.stdout)
+    assert doc_payload["ok"] is True
+    assert all(p["sandbox"] is False for p in doc_payload["webgl2_profiles"].values())
 
 
 @pytest.mark.skipif(not _has_runtime(), reason="node, system Chromium, or cached playwright-core unavailable")
@@ -285,3 +389,135 @@ def test_ui_verify_probe_clean_vs_defective_pages_and_compare_filmstrip_tui(tmp_
     assert tui_data["max_display_width"] == 140  # 7 CJK chars * 2 cols * 10
     assert tui_data["wrapped_lines"] == 1
     assert tui_png.is_file() and tui_png.stat().st_size > 1000
+
+
+def test_ui_verify_plugin_lifecycle_hooks_and_symlink_rejection(tmp_path: Path) -> None:
+    """Verify ui_verify.*.mjs plugin hooks (prepare, captureViewport, publish), symlink rejection, and TUI exit status."""
+    html_file = tmp_path / "page.html"
+    html_file.write_text(
+        "<!doctype html><html><body style='margin:0;background:#fff;color:#111'><button id='ok'>Save</button></body></html>",
+        encoding="utf-8",
+    )
+
+    plugin_dir = tmp_path / "plugins"
+    plugin_dir.mkdir()
+    plugin_file = plugin_dir / "ui_verify.mockpub.mjs"
+    plugin_file.write_text(
+        """
+export function prepare(subcommand, flags, defaults) {
+  if (!flags["mock-publish"]) return null;
+  if (flags["mock-publish"] === "BAD") {
+    throw new Error("invalid --mock-publish value");
+  }
+  return { target: flags["mock-publish"], summary: defaults.defaultSummary, subcommand };
+}
+
+export async function captureViewport(session, { page, vpTag }) {
+  const btnText = await page.evaluate(() => document.querySelector("#ok")?.textContent || "");
+  return { vpTag, btnText };
+}
+
+export async function publish(session, payload) {
+  if (payload.subcommand === "probe") {
+    return {
+      outputKey: "mockpub",
+      value: {
+        target: session.target,
+        summary: session.summary,
+        count: payload.capturedPngs.length,
+        pngBytes: payload.capturedPngs[0].buffer.length,
+        viewportData: payload.capturedPngs[0].data,
+      },
+    };
+  }
+  return {
+    outputKey: "mockpub",
+    value: {
+      target: session.target,
+      exitCode: payload.exitCode,
+      pngBytes: payload.pngBuffer.length,
+    },
+  };
+}
+""".lstrip(),
+        encoding="utf-8",
+    )
+    # Symlinked plugins must be ignored cleanly.
+    ext_plugin = tmp_path / "external_plugin.mjs"
+    ext_plugin.write_text("export function prepare() { throw new Error('symlink plugin must not run'); }\n", encoding="utf-8")
+    (plugin_dir / "ui_verify.symlink.mjs").symlink_to(ext_plugin)
+
+    env_with_plugins = {**os.environ, "UI_VERIFY_PLUGINS_DIR": str(plugin_dir)}
+
+    # 1) prepare() fails closed BEFORE launching Chromium.
+    bad = subprocess.run(
+        ["node", str(SCRIPT), "probe", str(html_file), "--mock-publish", "BAD"],
+        env=env_with_plugins,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert bad.returncode != 0
+    assert "invalid --mock-publish value" in (bad.stderr + bad.stdout)
+
+    if not _has_runtime():
+        pytest.skip("node, system Chromium, or cached playwright-core unavailable")
+
+    # 2) probe invokes prepare -> captureViewport -> publish and ignores symlinked plugin.
+    r1 = subprocess.run(
+        [
+            "node",
+            str(SCRIPT),
+            "probe",
+            str(html_file),
+            "--viewport",
+            "800x600",
+            "--dpr",
+            "2",
+            "--idle-ms",
+            "50",
+            "--mock-publish",
+            "demo-target",
+        ],
+        env=env_with_plugins,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert r1.returncode == 0, r1.stdout + r1.stderr
+    p1 = json.loads(r1.stdout)
+    assert p1["mockpub"]["target"] == "demo-target"
+    assert p1["mockpub"]["count"] == 1
+    assert p1["mockpub"]["pngBytes"] > 500
+    assert p1["mockpub"]["viewportData"] == {"vpTag": "800x600", "btnText": "Save"}
+
+    # 3) tui invokes plugin publish and reports non-zero exit code as ok=False honestly.
+    fail_png = tmp_path / "tui-fail.png"
+    res_tui_fail = subprocess.run(
+        [
+            "node",
+            str(SCRIPT),
+            "tui",
+            "--cmd",
+            "printf 'boom\\n'; exit 7",
+            "--cols",
+            "80",
+            "--rows",
+            "24",
+            "--out",
+            str(fail_png),
+            "--mock-publish",
+            "tui-target",
+        ],
+        env=env_with_plugins,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert res_tui_fail.returncode == 0, res_tui_fail.stdout + res_tui_fail.stderr
+    tui_fail = json.loads(res_tui_fail.stdout)
+    assert tui_fail["exit_code"] == 7
+    assert tui_fail["ok"] is False
+    assert tui_fail["mockpub"]["target"] == "tui-target"
+    assert tui_fail["mockpub"]["exitCode"] == 7
+    assert tui_fail["mockpub"]["pngBytes"] > 500

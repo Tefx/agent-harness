@@ -19,7 +19,7 @@ Always-on instructions (`pi/AGENTS.md`) stay compact and encode four conservatio
 3. **Close the Full Neighborhood**: Lift every defect or edit across upstream producers, horizontal siblings, shared helpers, and downstream consumers in one pass across **Data** (operator order and 1-to-1 seam gluing), **State** (single authority and lifecycle symmetry), and **Execution** ($\mathcal{O}(1)$ precondition admission and atomic recovery).
 4. **Protect Scope, Follow Through & Escalate Explicitly**: Keep read-only inquiries and explicit holds strictly read-only across async wakes, carry authorized changes and resolved design choices through to verified completion in the same turn, and pause only at six hard escalation boundaries (outside target, irreversible data/hardware loss, external spend, product ambiguity, user prohibition, or unverified destructive state) while keeping failure paths state-preserving.
 
-When deeper inspection is needed, on-demand skills (`contract-and-simplicity`, `dse-closure`, `system-rewrite`) project code through the **Data · State · Execution** prism across both **vertical end-to-end pathways** and **horizontal cross-file consistency**.
+When deeper inspection is needed, on-demand skills (`contract-and-simplicity`, `dse-closure`, `ui-craft`, `system-rewrite`) project code and interfaces through the **Data · State · Execution** prism across both **vertical end-to-end pathways** and **horizontal cross-file consistency**.
 
 ![Laws and Lenses](docs/assets/laws-and-lenses.png)
 
@@ -43,7 +43,7 @@ Decidable boundaries belong in executable code; open-world design trade-offs bel
 - **Plan-definition admission & runaway fuse** (`pi/scripts/vectl_plan_mutation_admission.py`): Gates Vectl plan-definition mutations—preserving completed/rejected history, blocking retired role IDs, bounding each non-consolidation step to $\le 18$ concrete mutable production files, rejecting newly introduced concrete production-file collisions across concurrent unordered writable steps, and bounding post-gate serial code-repair waves (`12` waves / `24` steps) while leaving upfront DAG depth unconstrained.
 - **Compiled tool, spawn & role-switch locks** (`scripts/sync_larva.py` + `pi/larva/config.json`): Compiles frontmatter into Larva policies so `vectl-orchestrator`, `vectl-planner`, and the six read-only reviewers hold no filesystem-write tools (`software-architect` denies Vectl mutations while retaining file tools for authorized specs), leaf verifiers cannot spawn subagents, and `"switch_mode": "confirm"` requires TUI confirmation on `larva_persona_switch`.
 - **Required-skill, tool-admission & black-box barrier** (`pi/extensions/required-skill-router`): Blocks mutating calls on `[REQUIRES_SKILL: ...]` tasks until the required skill is loaded (via `read` or `/skill:<name>`), requires an explicit absolute `projectPath` on `codegraph_explore`, blocks creation of patch-stamped grab-bag test files (`test_wave*_closure`, etc.), and blocks `blind-tester` ($\Gamma_5$) from calling `codegraph_explore` or reading/searching internal `src/` paths.
-- **Caller-bound report validation** (`pi/scripts/review_report_validator.py`): Validates `verifier.report.v2` and `gate.report.v2` payloads against caller-supplied `review.report.binding.v1` target, scope, authority, and requirement bindings before lifecycle consumption (`QUICK`/`FOCUSED` passes remain bounded and cannot close a phase; target-repo harness blind spots surface via `project_harness_gap` findings/warnings).
+- **Caller-bound report validation & mechanical UI/TUI telemetry** (`pi/scripts/review_report_validator.py`, `pi/scripts/ui_verify.mjs`): Validates `verifier.report.v2` and `gate.report.v2` payloads against caller-supplied `review.report.binding.v1` target, scope, authority, and requirement bindings before lifecycle consumption (`QUICK`/`FOCUSED` passes remain bounded and cannot close a phase; target-repo harness blind spots surface via `project_harness_gap` findings/warnings), while `ui_verify.mjs` measures real DOM geometry, control occlusion, layout reflow, canvas liveness, side-by-side pixel diffs, and PTY terminal width in headless Chromium.
 - **Provider resilience & `/reload` continuity** (`pi/extensions/provider-resilience`, `pi/extensions/reminder.ts`): Normalizes cross-model reasoning signatures, routes unnumbered Gemini models (such as `gemini-helium`) to discrete Google `thinkingLevel` payloads, strips streamed Gemini role-boundary leaks before persistence (including retry attempts), retries transient empty/malformed stream stops without mutating user-selected reasoning effort, runs window-calibrated idle TUI compaction (`> 200k` tokens, gated on $\ge 40\text{k}$ retireable non-`nunc-memory` tokens) once Larva is ready and idle, and preserves pending timers across `/reload`.
 
 ### 4. Clean Context, Deferred Tools & Empirical Evolution
@@ -75,15 +75,21 @@ uv sync --locked --group dev
 
 > **File ownership & offline deployment**:
 > - **Merged / preserved**: `settings.json` (unmanaged top-level host keys kept), `mcp.json` (unmanaged servers preserved; legacy `mcp-adapter.json` backed up to `mcp-adapter.json.bak.*`), `trust.json` (only merged when an overlay provides `pi/trust.seed.json`, existing decisions win), plus credentials (`auth.json`, `mcp-auth.json`), sessions, and unmanaged skills/prompts/extensions.
-> - **Harness-owned**: `AGENTS.md`, `models.json` (if a non-empty differing `models.json` exists on first install before `.harness-managed.json` is created, it is automatically backed up to `models.json.bak.*` with mode `0600`; place custom provider definitions in `pi/profile/models.base.json` or an overlay `pi/models.overlay.json`), the two shipped scripts under `~/.pi/agent/scripts/` (`vectl_plan_mutation_admission.py` when Vectl is configured, and `review_report_validator.py`), and Larva's `config.json` plus its three model maps (`model-map.json`, `model-map.codex.json`, `model-map.openrouter.json`).
+> - **Harness-owned**: `AGENTS.md`, `models.json` (if a non-empty differing `models.json` exists on first install before `.harness-managed.json` is created, it is automatically backed up to `models.json.bak.*` with mode `0600`; place custom provider definitions in `pi/profile/models.base.json` or an overlay `pi/models.overlay.json`), the three shipped scripts under `~/.pi/agent/scripts/` (`vectl_plan_mutation_admission.py` when Vectl is configured, `review_report_validator.py`, and `ui_verify.mjs`), and Larva's `config.json` plus its three model maps (`model-map.json`, `model-map.codex.json`, `model-map.openrouter.json`).
 > - **Offline deployment (`PI_OFFLINE=1`)**: skips `pi update --extensions` (not Larva registry sync or an overlay's `post_install.py` hook); requires Python dependencies already synced (`uv sync --locked`) and an available Larva CLI (resolved from `~/.pi/agent/npm/node_modules/pi-larva/dist/cli.mjs`, `~/.local/bin/larva`, `PATH`, or optional `LARVA_CLI_ARGV_JSON`).
 
-> **Adapting models to your providers**: Default [`models.yaml`](models.yaml) routes semantic slots across Google Vertex, OpenAI, and OpenRouter, and [`pi/profile/settings.base.json`](pi/profile/settings.base.json) defaults `nunc.model` to `openrouter/openai/gpt-6.1-terra:medium`. Before or after running `./install.sh`, edit `models.yaml` (for example, uncommenting the single-key OpenRouter block or mapping slots to your configured Pi providers) and `nunc.model` / `nunc.models`, then re-run `./install.sh`.
+> **Adapting models to your providers**: Default [`models.yaml`](models.yaml) routes semantic slots across Google Vertex and OpenAI (with a commented single-key OpenRouter block), and [`pi/profile/settings.base.json`](pi/profile/settings.base.json) defaults `nunc.model` to `openai/gpt-6.1-terra:medium`. Before or after running `./install.sh`, edit `models.yaml` (for example, uncommenting the OpenRouter block or mapping slots to your configured Pi providers) and `nunc.model` / `nunc.models`, then re-run `./install.sh`.
 
 > **Optional LaTeX image rendering**: The bundled `latex-render` extension renders Unicode math out of the box with zero extra packages. To enable inline/block Kitty or iTerm2 image rendering in `/latex hybrid` or `/latex image` mode, install the optional Node dependencies once (or set `PI_LATEX_RENDER_DEPS_DIR` to an existing directory containing them) and run `/reload`:
 > ```bash
 > mkdir -p ~/.pi/agent/cache/latex-render-deps && cd ~/.pi/agent/cache/latex-render-deps
 > npm init -y >/dev/null && npm install --no-audit --no-fund mathjax-full@^3.2.2 @resvg/resvg-js@^2.6.2
+> ```
+
+> **Optional UI/TUI visual verification (`ui_verify.mjs`)**: `ui_verify.mjs` drives your existing system Chrome/Chromium via `playwright-core` (no bundled browser download). Install `playwright-core` once (or point `PI_UI_VERIFY_DEPS_DIR` / `UI_VERIFY_PLAYWRIGHT_PATH` to an existing copy):
+> ```bash
+> npm --prefix ~/.pi/agent/cache/ui-verify-deps install --no-audit --no-fund playwright-core@^1.52.0
+> node ~/.pi/agent/scripts/ui_verify.mjs doctor
 > ```
 
 Verify offline invariants (and optional live-host deployment parity after `./install.sh`):
@@ -120,6 +126,7 @@ In addition to automatic model-initiated `read` loading and `[REQUIRES_SKILL: ..
 ```text
 /skill:contract-and-simplicity audit src/engine/ for duplicate state
 /skill:dse-closure verify callers of normalize_envelope
+/skill:ui-craft review layout hierarchy and dark/light contrast
 /skill:system-rewrite establish parity ledger against v1.4.0
 /skill:system-rewrite audit cutover parity on feature/v2
 ```
@@ -219,11 +226,11 @@ agent-harness/
 ├── pi/
 │   ├── AGENTS.md              # Four engineering conservation laws & routing boundaries
 │   ├── extensions/            # required-skill-router, provider-resilience, reminder.ts, btw, latex-render, sticky-reader
-│   ├── prompts/               # Workflow prompt templates (/explore, /plan-dispatch, /delta-review, ...)
-│   ├── scripts/               # Vectl plan-definition admission & v2 report/binding validator
+│   ├── prompts/               # 8 workflow prompt commands (/fix, /explore, /plan-dispatch, /cs-review, ...)
+│   ├── scripts/               # Plan admission, v2 report validator & portable UI/TUI verifier (ui_verify.mjs)
 │   ├── larva/                 # Larva runtime settings and model-map profiles
 │   └── profile/               # Portable Pi settings and model definitions/overrides
-├── skills/                    # On-demand lenses (contract-and-simplicity, dse-closure, system-rewrite)
+├── skills/                    # 4 on-demand lenses (contract-and-simplicity, dse-closure, ui-craft, system-rewrite)
 ├── agents/                    # 21 role contracts partitioned by stance and tool authority
 ├── agents.yaml                # Role-to-slot, variant, and thinking-budget assignments
 ├── models.yaml                # Seven semantic model capability slots
@@ -240,7 +247,7 @@ agent-harness/
 - [**Profile & Configuration Management**](docs/profile-config-management.md) — Build/install pipeline, `hosts.yaml` per-host gating, template/skill/extension/persona authoring contracts, CLI reference, and unmanaged local state.
 - [**Testing Strategy**](docs/testing-strategy.md) — Offline unit/integration suites, SDK-backed runtime harnesses, opt-in live host parity checks, and public hygiene boundaries.
 
-## Optional Companion
+## Optional Companions
 
 - [**Cito**](https://cito.tefx.one/) — Optional peer wake and signaling network for cross-session and cross-machine collaboration (for example, pairing a `software-architect` session with a remote `vectl-orchestrator` via `/plan-dispatch peer` or routing human completion notifications). Public Core has zero dependency on Cito and remains fully standalone.
 

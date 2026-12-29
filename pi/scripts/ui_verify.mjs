@@ -19,7 +19,38 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const UI_VERIFY_PLUGIN_FILE_RE = /^ui_verify\.[a-z0-9][a-z0-9_-]*\.mjs$/;
+
+async function loadUiVerifyPlugins() {
+  const overrideDir = (process.env.UI_VERIFY_PLUGINS_DIR || "").trim();
+  const dir = overrideDir ? path.resolve(overrideDir) : path.dirname(fileURLToPath(import.meta.url));
+  let entries;
+  try {
+    entries = fs.readdirSync(dir).sort();
+  } catch {
+    return [];
+  }
+  const plugins = [];
+  for (const name of entries) {
+    if (!UI_VERIFY_PLUGIN_FILE_RE.test(name)) continue;
+    const full = path.join(dir, name);
+    let st;
+    try {
+      st = fs.lstatSync(full);
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink() || !st.isFile()) continue;
+    const mod = await import(pathToFileURL(full).href);
+    const plugin = mod && typeof mod.default === "object" && mod.default !== null ? mod.default : mod;
+    if (plugin && typeof plugin.prepare === "function" && typeof plugin.publish === "function") {
+      plugins.push({ name, plugin });
+    }
+  }
+  return plugins;
+}
 
 const DEFAULT_CACHE_MODULES = path.join(
   os.homedir(),
@@ -33,16 +64,24 @@ const DEFAULT_CACHE_MODULES = path.join(
 function loadPlaywright() {
   const candidates = [
     process.env.UI_VERIFY_PLAYWRIGHT_PATH,
+    process.env.PI_UI_VERIFY_DEPS_DIR,
     ...(process.env.NODE_PATH ? process.env.NODE_PATH.split(path.delimiter) : []),
+    process.env.PI_CODING_AGENT_DIR
+      ? path.join(process.env.PI_CODING_AGENT_DIR, "cache", "ui-verify-deps", "node_modules")
+      : null,
     DEFAULT_CACHE_MODULES,
     path.join(process.cwd(), "node_modules"),
   ].filter(Boolean);
   const req = createRequire(import.meta.url);
   for (const base of candidates) {
     for (const pkg of ["playwright-core", "playwright"]) {
-      const target = base.endsWith(pkg) ? base : path.join(base, pkg);
-      if (fs.existsSync(target)) {
-        return { mod: req(target), resolved: target };
+      const targets = base.endsWith(pkg)
+        ? [base]
+        : [path.join(base, pkg), path.join(base, "node_modules", pkg)];
+      for (const target of targets) {
+        if (fs.existsSync(target)) {
+          return { mod: req(target), resolved: target };
+        }
       }
     }
   }
@@ -56,7 +95,8 @@ function loadPlaywright() {
   }
   throw new Error(
     `playwright-core not found. Checked ${DEFAULT_CACHE_MODULES} and NODE_PATH. ` +
-      "Run ./install.sh (or `npm --prefix ~/.pi/agent/cache/ui-verify-deps install playwright-core`).",
+      "Install once with `npm --prefix ~/.pi/agent/cache/ui-verify-deps install --no-audit --no-fund playwright-core` " +
+      "(or set PI_UI_VERIFY_DEPS_DIR / UI_VERIFY_PLAYWRIGHT_PATH).",
   );
 }
 
@@ -121,13 +161,15 @@ function buildChromiumArgs(gpuMode, noSandbox) {
 async function launchBrowser({ gpu = "auto", noSandbox = false } = {}) {
   const { mod: pw, resolved: pwPath } = loadPlaywright();
   const executablePath = findBrowserExecutable();
-  const { args, effectiveGpu } = buildChromiumArgs(gpu, noSandbox);
+  const envNoSandbox = /^(1|true|yes)$/i.test((process.env.UI_VERIFY_NO_SANDBOX || "").trim());
+  const effectiveNoSandbox = Boolean(noSandbox || envNoSandbox);
+  const { args, effectiveGpu } = buildChromiumArgs(gpu, effectiveNoSandbox);
   const browser = await pw.chromium.launch({
     executablePath,
     headless: true,
     args,
   });
-  return { browser, executablePath, pwPath, effectiveGpu, args };
+  return { browser, executablePath, pwPath, effectiveGpu, args, noSandbox: effectiveNoSandbox };
 }
 
 function parseFlags(argv) {
@@ -299,7 +341,7 @@ async function cmdDoctor(flags) {
             renderer: ext ? g.getParameter(ext.UNMASKED_RENDERER_WEBGL) : null,
           };
         });
-        report.webgl2_profiles[prof] = { ok: true, sandbox: !noSandbox, ...gl };
+        report.webgl2_profiles[prof] = { ok: true, sandbox: !launched.noSandbox, ...gl };
       } catch (err) {
         report.ok = false;
         report.webgl2_profiles[prof] = { ok: false, error: String(err.message || err) };
@@ -372,6 +414,16 @@ async function cmdProbe(positional, flags, multi) {
     });
 
   if (outDir) fs.mkdirSync(outDir, { recursive: true });
+
+  const plugins = await loadUiVerifyPlugins();
+  const activePlugins = [];
+  const defaultSummary = `ui_verify probe (${viewports.map((v) => `${v.width}x${v.height}`).join(",")}, ${theme})`;
+  for (const entry of plugins) {
+    const session = await entry.plugin.prepare("probe", flags, { defaultSummary });
+    if (session) activePlugins.push({ ...entry, session });
+  }
+  const needsScreenshotBuffer = activePlugins.some((p) => p.session.needsScreenshotBuffer !== false);
+  const capturedPngs = [];
 
   const { browser, executablePath, effectiveGpu } = await launchBrowser({ gpu, noSandbox });
   const results = [];
@@ -729,8 +781,29 @@ async function cmdProbe(positional, flags, multi) {
         delete dynamic.idle._probe_unused;
       }
 
+      // Run optional plugin per-viewport hooks immediately before screenshot capture.
+      const pluginViewportData = [];
+      for (const active of activePlugins) {
+        if (typeof active.plugin.captureViewport === "function") {
+          pluginViewportData.push(
+            await active.plugin.captureViewport(active.session, {
+              page,
+              fullPage: Boolean(flags["full-page"]),
+              flags,
+              vp,
+              vpTag,
+              dpr,
+              theme,
+            }),
+          );
+        } else {
+          pluginViewportData.push(null);
+        }
+      }
+
       // Screenshots & 1:1 element crops.
       let screenshotPath = null;
+      let screenshotBuf = null;
       if (screenshotBase) {
         if (viewports.length === 1) {
           screenshotPath = path.resolve(screenshotBase);
@@ -739,7 +812,23 @@ async function cmdProbe(positional, flags, multi) {
           screenshotPath = path.join(parsed.dir, `${parsed.name}_${vpTag}${parsed.ext || ".png"}`);
         }
         fs.mkdirSync(path.dirname(screenshotPath), { recursive: true });
-        await page.screenshot({ path: screenshotPath, fullPage: Boolean(flags["full-page"]) });
+        screenshotBuf = await page.screenshot({
+          path: screenshotPath,
+          fullPage: Boolean(flags["full-page"]),
+        });
+      } else if (needsScreenshotBuffer) {
+        screenshotBuf = await page.screenshot({ fullPage: Boolean(flags["full-page"]) });
+      }
+      if (needsScreenshotBuffer && screenshotBuf) {
+        capturedPngs.push({
+          vpTag,
+          width: vp.width,
+          height: vp.height,
+          dpr,
+          theme,
+          buffer: screenshotBuf,
+          pluginData: pluginViewportData,
+        });
       }
 
       const cropPaths = {};
@@ -814,6 +903,30 @@ async function cmdProbe(positional, flags, multi) {
     issues: allIssues,
     viewports: results,
   };
+  for (let i = 0; i < activePlugins.length; i++) {
+    const active = activePlugins[i];
+    const published = await active.plugin.publish(active.session, {
+      subcommand: "probe",
+      target: url,
+      gpu_profile: effectiveGpu,
+      strict_ok: output.ok,
+      results,
+      capturedPngs: capturedPngs.map((c) => ({
+        vpTag: c.vpTag,
+        width: c.width,
+        height: c.height,
+        dpr: c.dpr,
+        theme: c.theme,
+        buffer: c.buffer,
+        data: c.pluginData[i] ?? null,
+      })),
+      hasExpectVisible: expectVisible.length > 0,
+      hasToggle: Boolean(toggleSelector),
+    });
+    if (published && typeof published.outputKey === "string" && published.outputKey) {
+      output[published.outputKey] = published.value;
+    }
+  }
   console.log(JSON.stringify(output, null, 2));
   if (flags.strict && !output.ok) process.exit(1);
 }
@@ -1314,6 +1427,13 @@ async function cmdTui(flags) {
   const rows = Math.max(10, Number(flags.rows || 36));
   const theme = flags.theme === "light" ? "light" : "dark";
   const timeoutSec = Math.max(1, Number(flags["timeout-ms"] || 5000) / 1000);
+  const plugins = await loadUiVerifyPlugins();
+  const activePlugins = [];
+  const defaultSummary = `ui_verify tui (${cols}x${rows}, ${theme})`;
+  for (const entry of plugins) {
+    const session = await entry.plugin.prepare("tui", flags, { defaultSummary });
+    if (session) activePlugins.push({ ...entry, session });
+  }
 
   const ptyRes = spawnSync("python3", ["-c", PTY_RUNNER_PY, cmd, String(cols), String(rows), String(timeoutSec)], {
     encoding: "utf8",
@@ -1356,23 +1476,37 @@ async function cmdTui(flags) {
     if (w > cols) wrappedLines++;
   }
 
-  console.log(
-    JSON.stringify(
-      {
-        ok: true,
-        out: outPath,
+  const tuiOutput = {
+    ok: exitCode === 0,
+    out: outPath,
+    cols,
+    rows,
+    theme,
+    exit_code: exitCode,
+    lines_rendered: plainLines.length,
+    max_display_width: maxDisplayWidth,
+    wrapped_lines: wrappedLines,
+  };
+  if (activePlugins.length > 0) {
+    const pngBuffer = fs.readFileSync(outPath);
+    for (const active of activePlugins) {
+      const published = await active.plugin.publish(active.session, {
+        subcommand: "tui",
         cols,
         rows,
         theme,
-        exit_code: exitCode,
-        lines_rendered: plainLines.length,
-        max_display_width: maxDisplayWidth,
-        wrapped_lines: wrappedLines,
-      },
-      null,
-      2,
-    ),
-  );
+        exitCode,
+        wrappedLines,
+        maxDisplayWidth,
+        outPath,
+        pngBuffer,
+      });
+      if (published && typeof published.outputKey === "string" && published.outputKey) {
+        tuiOutput[published.outputKey] = published.value;
+      }
+    }
+  }
+  console.log(JSON.stringify(tuiOutput, null, 2));
 }
 
 // ---------------------------------------------------------------------------

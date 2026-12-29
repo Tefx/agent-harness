@@ -22,7 +22,7 @@ Not every part of an agent stack carries equal weight. The harness is organized 
 
 ## 1. Engineering Laws & Analytical Lenses
 
-> **Components**: `pi/AGENTS.md`, `skills/contract-and-simplicity/`, `skills/dse-closure/`, `skills/system-rewrite/`
+> **Components**: `pi/AGENTS.md`, `skills/contract-and-simplicity/`, `skills/dse-closure/`, `skills/ui-craft/`, `skills/system-rewrite/`
 
 Even in a single session with a single model, code quality depends above all on what invariants the agent checks before writing or agreeing. Rather than prescribing step-by-step SOPs, `pi/AGENTS.md` establishes four baseline laws:
 
@@ -83,7 +83,7 @@ Process overhead scales strictly with topological complexity:
 
 ## 3. Runtime Code Guardrails
 
-> **Components**: `pi/scripts/vectl_plan_mutation_admission.py`, `pi/scripts/review_report_validator.py`, `pi/extensions/required-skill-router/`, `pi/extensions/provider-resilience/`, `scripts/sync_larva.py`
+> **Components**: `pi/scripts/vectl_plan_mutation_admission.py`, `pi/scripts/review_report_validator.py`, `pi/scripts/ui_verify.mjs`, `pi/extensions/required-skill-router/`, `pi/extensions/provider-resilience/`, `scripts/sync_larva.py`
 
 Prompt instructions should never be used to simulate an access-control list or a schema validator. Every decidable boundary is enforced in executable code while remaining inert to open-world narrative text:
 
@@ -94,6 +94,7 @@ Prompt instructions should never be used to simulate an access-control list or a
 | `required-skill-router` | Blocks recognized mutating calls on `[REQUIRES_SKILL: ...]` or `required_skills` tasks until each required skill is loaded via `read` or `/skill:<name>`; blocks `blind-tester` ($\Gamma_5$) from calling `codegraph_explore` or reading/searching internal `src/` paths (allowing `tests/**` writes only in Clean-Room TDD Mode B while retaining `bash` for public CLI/HTTP probes); and universally requires an explicit absolute `projectPath` on `codegraph_explore` while rejecting creation of patch-stamped grab-bag test files (`test_wave*_closure`, etc.). |
 | `provider-resilience` | Normalizes cross-model Gemini `thoughtSignature` histories on context switches, routes unnumbered Gemini models (such as `gemini-helium`) to discrete Google `thinkingLevel` payloads, strips streamed Gemini role-boundary leaks on both retry attempts and terminal persistence, normalizes oversized `413` image errors before overflow checks, retries transient empty/malformed stream stops without mutating user-selected `thinkingLevel`, and triggers window-calibrated idle TUI compaction. |
 | `review_report_validator.py` | Validates `verifier.report.v2` and `gate.report.v2` reports (`<= 64 KB`, strict unique keys) against caller-created `review.report.binding.v1` bindings (`--binding` required to emit a non-null `evidence_disposition`; `--schema-only` is lint-only, and `QUICK`/`FOCUSED` `PASS` yields `BOUNDED_POSITIVE_GATE_EVIDENCE`, which never authorizes phase completion). |
+| `ui_verify.mjs` | Captures deterministic headless-Chromium DOM geometry, control-occlusion hit tests, interactive toggle reflow deltas, canvas liveness, 2-way/3-way pixel comparison sheets, interaction filmstrips, PTY terminal width/exit status, and optional sibling `ui_verify.*.mjs` publisher plugins. |
 
 ---
 
@@ -106,7 +107,7 @@ Context windows degrade long before they hit their nominal token ceiling. The ha
 - **Three Distinct Context & Memory Controls**:
   1. *Pi hard-threshold `compaction.modelOverrides`* (`pi/profile/settings.base.json`): exact `provider/model` `reserveTokens` bands (`800k` on `1M+` Gemini 4 / Gemini Helium and OpenRouter GPT-6.x windows, `310k` on `openrouter/x-ai/grok-4.7`, `144k` on `400k` `openai/gpt-6.2-*` and `gpt-6.3-astra`, and `32k` on `272k` `openai/gpt-6.1-sol`) so every trigger stays within `openai/gpt-6.1-terra`'s `262,784`-token Nunc extraction input limit.
   2. *Proactive idle TUI compaction* (`provider-resilience`): triggers on root interactive TUI sessions when context tokens are **strictly above** `200k`, `>= 40k` non-`nunc-memory` tokens are preparable for retirement, 60s cooldown has elapsed, and Larva reports `ready` with zero in-flight subagents or pending callbacks.
-  3. *Branch-local working memory* (`pi-nunc@^0.7.2`): maintains revision-checked memory slots and optional tool-result cleanup in persistent sessions (skipped under `--no-session`), using the configured `nunc.model` / `nunc.models` maintenance route without altering the active session model.
+  3. *Branch-local working memory* (`pi-nunc@^0.7.3`): maintains revision-checked memory slots and optional tool-result cleanup in persistent sessions (skipped under `--no-session`), using the configured `nunc.model` / `nunc.models` maintenance route without altering the active session model.
 - **Deferred MCP Discovery (`tool_search`) & High-Compression `codemode`**: Harness-generated MCP configurations default to `"exposure": "deferred"` so cold prompts carry compact namespace listings rather than dozens of full JSON schemas; agents discover needed tools via `tool_search` and reserve `codemode` strictly for high-compression read-only reductions ($\rho = |Y| / \sum |R_i| \ll 1$), while supervising isolated `larva_subagent` runs via push callbacks and `/reload`-surviving `reminder.ts` timers.
 
 ---
