@@ -490,4 +490,126 @@ test("extractRequiredSkills handles uppercase required_skills and blind-tester e
     shouldBlockUntilRequiredSkillsLoaded("codemode", { code: 'await tools.bash({ command: "rm -rf /tmp/foo" })' }, ["dse-closure"], ["dse-closure"]).block,
     false,
   );
+
+  // Read-only hyphenated git subcommands and stash inspection must NOT be false-blocked before skill load
+  assert.equal(
+    shouldBlockUntilRequiredSkillsLoaded(
+      "bash",
+      {
+        command:
+          "cd .vectl/worktrees/p71 && git status -sb && git merge-base --is-ancestor main HEAD && git merge-tree HEAD main && git commit-graph verify && git stash list && git stash show",
+      },
+      ["dse-closure"],
+      [],
+    ).block,
+    false,
+  );
+  assert.equal(
+    shouldBlockUntilRequiredSkillsLoaded("bash", { command: "git merge feature/x" }, ["dse-closure"], []).block,
+    true,
+  );
+  assert.equal(
+    shouldBlockUntilRequiredSkillsLoaded("bash", { command: "git stash push -m wip" }, ["dse-closure"], []).block,
+    true,
+  );
+  assert.equal(
+    shouldBlockUntilRequiredSkillsLoaded("bash", { command: "git stash" }, ["dse-closure"], []).block,
+    true,
+  );
+
+  // Blind-tester: external /tmp black-box probe packages with nested src/ layout are allowed when disjoint from cwd,
+  // while target worktree /tmp/worktree/src/**, parent repo from .vectl/worktrees, and ancestor /tmp searches remain blocked.
+  assert.equal(
+    shouldBlockBlindTesterToolCall(
+      "read",
+      { path: "/tmp/v029-bb-probes/blackbox/src/blackbox/catalog.py" },
+      "/home/user/Projects/Utinni-Next/.vectl/worktrees/v029",
+    ).block,
+    false,
+  );
+  assert.equal(
+    shouldBlockBlindTesterToolCall(
+      "read",
+      { path: "/tmp/v029-bb-probes/blackbox/src/blackbox/catalog.py" },
+      "/tmp/worktree",
+    ).block,
+    false,
+  );
+  assert.equal(
+    shouldBlockBlindTesterToolCall("read", { path: "/tmp/worktree/src/app.py" }, "/tmp/worktree").block,
+    true,
+  );
+  assert.equal(
+    shouldBlockBlindTesterToolCall(
+      "read",
+      { path: "/tmp/worktree/src/app.py" },
+      "/tmp/worktree/.vectl/worktrees/step1",
+    ).block,
+    true,
+  );
+  assert.equal(
+    shouldBlockBlindTesterToolCall("grep", { path: "/tmp", pattern: "secret" }, "/tmp/worktree").block,
+    true,
+  );
+
+  // Public .pyi type stubs outside src/ are allowed; private src/**/_native.pyi remains blocked.
+  assert.equal(
+    shouldBlockBlindTesterToolCall(
+      "read",
+      { path: "engine/bindings/python/python/chrnx/__init__.pyi" },
+      "/home/user/Projects/chrnx",
+    ).block,
+    false,
+  );
+  assert.equal(
+    shouldBlockBlindTesterToolCall(
+      "read",
+      { path: "packages/utinni/src/utinni/_native.pyi" },
+      "/home/user/Projects/Utinni-Next",
+    ).block,
+    true,
+  );
+
+  // Scoped grep/find globs restricted to concrete allowed anchors pass; wildcards that could descend into src/** fail.
+  assert.equal(
+    shouldBlockBlindTesterToolCall(
+      "grep",
+      { path: "engine/bindings/python", glob: "tests/*.py", pattern: "Cancellation" },
+      "/home/user/Projects/chrnx",
+    ).block,
+    false,
+  );
+  assert.equal(
+    shouldBlockBlindTesterToolCall(
+      "grep",
+      { path: ".", glob: "{README.md,docs/**/*.md,tests/**,plan.yaml}", pattern: "save_scenario" },
+      "/home/user/Projects/RCATwin",
+    ).block,
+    false,
+  );
+  assert.equal(
+    shouldBlockBlindTesterToolCall("find", { path: ".", pattern: "docs/**/*.md" }, "/home/user/Projects/RCATwin").block,
+    false,
+  );
+  assert.equal(
+    shouldBlockBlindTesterToolCall(
+      "grep",
+      { path: ".", glob: "{README.md,src/**}", pattern: "save_scenario" },
+      "/home/user/Projects/RCATwin",
+    ).block,
+    true,
+  );
+  assert.equal(
+    shouldBlockBlindTesterToolCall(
+      "grep",
+      { path: "engine/crates", glob: "**/tests/**", pattern: "Tickloom" },
+      "/home/user/Projects/chrnx",
+    ).block,
+    true,
+  );
+  assert.equal(
+    shouldBlockBlindTesterToolCall("grep", { path: ".", glob: "*.pyi", pattern: "class " }, "/home/user/Projects/Utinni-Next")
+      .block,
+    true,
+  );
 });

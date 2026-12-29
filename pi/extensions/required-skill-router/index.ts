@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { isAbsolute, posix, resolve as resolvePath } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -11,7 +12,7 @@ const TAG_RE = /\[REQUIRES_SKILL:\s*([a-z0-9][a-z0-9-]{0,63})\s*\]/gi;
 const FIELD_RE = /(?:^|\n)\s*required_skills\s*:\s*(?:\[([^\]]+)\]|\n((?:\s*-\s*[a-z0-9][a-z0-9-]{0,63}\s*\n?)+))/gi;
 const ITEM_RE = /[a-z0-9][a-z0-9-]{0,63}/gi;
 const SAFE_REDIRECT_RE = /(?:^|\s)(?:\d*|&)?>>?\s*(?:\/dev\/null\b|&\d+)/g;
-const MUTATING_BASH_RE = /(^|[;&|]\s*)(rm\s|mv\s|cp\s|touch\s|mkdir\s|rmdir\s|chmod\s|chown\s|install\s|tee\s|python3?\s+-c\s|node\s+-e\s|npm\s+(install|i)\b|pnpm\s+(install|add)\b|yarn\s+add\b|git\s+(?:add|commit|push|reset|checkout|switch|rebase|merge|cherry-pick|stash|clean|rm|mv)\b)|\s(>|>>|2>|&>)\s*\S/;
+const MUTATING_BASH_RE = /(^|[;&|]\s*)(rm\s|mv\s|cp\s|touch\s|mkdir\s|rmdir\s|chmod\s|chown\s|install\s|tee\s|python3?\s+-c\s|node\s+-e\s|npm\s+(install|i)\b|pnpm\s+(install|add)\b|yarn\s+add\b|git\s+(?:add|commit|push|reset|checkout|switch|rebase|merge|cherry-pick|stash(?!(?:\s+(?:list|show))(?=\s|$|[;&|)]))|clean|rm|mv)(?=\s|$|[;&|)]))|\s(>|>>|2>|&>)\s*\S/;
 const MUTATING_CODEMODE_RE = /\btools\.(?:edit|write)\s*\(/;
 const CODEMODE_BASH_CALL_RE = /\btools\.bash\s*\(/g;
 const CODEMODE_BASH_LITERAL_CMD_RE = /\btools\.bash\s*\(\s*\{[^}]*\bcommand\s*:\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|`([^`\\]*(?:\\.[^`\\]*)*)`)/g;
@@ -19,7 +20,7 @@ const BLIND_TESTER_SPEC_RE = /<!--\s*larva-spec:\s*blind-tester@/i;
 const LARVA_RESOLVE_SYSTEM_PROMPT_EVENT = "larva:resolve-system-prompt:v1";
 const LARVA_GET_RUNTIME_STATE_EVENT = "larva:get-runtime-state:v1";
 const REQUIRED_SKILLS_SECTION_ID = "required_skills_protocol";
-const BLIND_ALLOWED_DOC_EXT_RE = /\.(?:md|mdx|rst|txt|json|yaml|yml|toml|proto|graphql|sql|d\.ts|h|hpp)$/i;
+const BLIND_ALLOWED_DOC_EXT_RE = /\.(?:md|mdx|rst|txt|json|yaml|yml|toml|proto|graphql|sql|d\.ts|pyi|h|hpp)$/i;
 const SKILL_EXPANSION_PREFIX_RE = /^<skill\s+name="([^"]+)"\s+location="([^"]+)">\r?\n[\s\S]*?\r?\n<\/skill>(?:\r?\n\r?\n([\s\S]*))?$/;
 const CODEGRAPH_EXPLORE_TOOL_RE = /^(?:mcp__[a-z0-9_-]+__)?codegraph_explore$/i;
 const CODEMODE_CODEGRAPH_CALL_RE = /\btools\.(?:mcp__[a-z0-9_-]+__)?codegraph_explore\s*\(/g;
@@ -83,11 +84,90 @@ export function isBlindTesterSystemPrompt(systemPrompt: string): boolean {
   return BLIND_TESTER_SPEC_RE.test(String(systemPrompt || ""));
 }
 
-export function isAllowedBlindTesterPath(rawPath: string, mode: "read" | "search" | "write" = "read"): boolean {
+function canonicalPosixTempPath(p: string): string {
+  const slash = p.replace(/\\/g, "/");
+  if (slash === "/private/tmp") return "/tmp";
+  if (slash.startsWith("/private/tmp/")) return `/tmp/${slash.slice("/private/tmp/".length)}`;
+  return slash;
+}
+
+function getProtectedRepoRoots(cwd: string): string[] {
+  const resolved = canonicalPosixTempPath(resolvePath(cwd));
+  const roots = [resolved];
+  const vectlMarker = "/.vectl/worktrees/";
+  const idx = resolved.indexOf(vectlMarker);
+  if (idx > 0) {
+    roots.push(resolved.slice(0, idx));
+  }
+  return roots;
+}
+
+function isExternalTempScratchPath(normPath: string, cwd?: string): boolean {
+  const canon = canonicalPosixTempPath(normPath);
+  if (canon.startsWith("/tmp/larva-agent-artifacts/")) {
+    return true;
+  }
+  if (!cwd) return false;
+  const abs = canonicalPosixTempPath(isAbsolute(normPath) ? resolvePath(normPath) : resolvePath(cwd, normPath));
+  const sysTmp = canonicalPosixTempPath(resolvePath(tmpdir()));
+  const tempRoots = ["/tmp", "/var/folders", ...(sysTmp !== "/tmp" ? [sysTmp] : [])];
+  const inTemp = tempRoots.some((t) => abs.startsWith(`${t}/`));
+  if (!inTemp) return false;
+  for (const root of getProtectedRepoRoots(cwd)) {
+    if (abs === root || abs.startsWith(`${root}/`) || root.startsWith(`${abs}/`)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function expandTopLevelBraceGlob(rawGlob: string): string[] | null {
+  const trimmed = rawGlob.trim();
+  if (!trimmed) return null;
+  if (!trimmed.includes("{") && !trimmed.includes("}")) return [trimmed];
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+  const inner = trimmed.slice(1, -1);
+  if (inner.includes("{") || inner.includes("}")) return null;
+  const parts = inner.split(",").map((s) => s.trim());
+  if (parts.length === 0 || parts.some((p) => !p)) return null;
+  return parts;
+}
+
+function isAllowedBlindTesterGlob(basePath: string, rawGlob: string, cwd?: string): boolean {
+  const branches = expandTopLevelBraceGlob(rawGlob);
+  if (!branches) return false;
+  const cleanBase = String(basePath || ".").trim().replace(/\\/g, "/");
+  for (const branch of branches) {
+    const normBranch = branch.replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!normBranch || normBranch.startsWith("/")) return false;
+    const segs = normBranch.split("/").filter(Boolean);
+    if (segs.length === 0 || segs.includes("..")) return false;
+    const wildcardIdx = segs.findIndex((seg) => /[*?[\]{}]/.test(seg));
+    if (wildcardIdx === 0) {
+      return false;
+    }
+    const anchorRel = wildcardIdx === -1 ? segs.join("/") : segs.slice(0, wildcardIdx).join("/");
+    const joined =
+      cleanBase && cleanBase !== "." ? posix.join(cleanBase, anchorRel) : anchorRel;
+    if (!isAllowedBlindTesterPath(joined, "search", cwd)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isAllowedBlindTesterPath(
+  rawPath: string,
+  mode: "read" | "search" | "write" = "read",
+  cwd?: string,
+): boolean {
   const cleaned = String(rawPath || "").trim().replace(/\\/g, "/");
   if (!cleaned) return false;
   const norm = posix.normalize(cleaned).replace(/^\.\//, "");
   if (!norm || norm === "." || norm === ".." || norm.startsWith("../")) return false;
+  if (isExternalTempScratchPath(norm, cwd)) {
+    return true;
+  }
   const low = norm.toLowerCase();
   if (low === "src" || low.startsWith("src/") || low.includes("/src/") || low.endsWith("/src")) {
     return false;
@@ -101,6 +181,14 @@ export function isAllowedBlindTesterPath(rawPath: string, mode: "read" | "search
     norm.startsWith("skills/") ||
     norm.includes("/skills/")
   ) {
+    if (cwd && (norm.startsWith("/tmp/") || norm.startsWith("/private/tmp/") || norm.startsWith("/var/folders/"))) {
+      const abs = canonicalPosixTempPath(resolvePath(norm));
+      for (const root of getProtectedRepoRoots(cwd)) {
+        if (root.startsWith(`${abs}/`) || abs === root) {
+          return false;
+        }
+      }
+    }
     return mode !== "write" || norm.startsWith("/tmp/") || norm.startsWith("/private/tmp/") || norm.startsWith("/var/folders/");
   }
   const base = low.split("/").pop() || "";
@@ -126,7 +214,11 @@ export function isAllowedBlindTesterPath(rawPath: string, mode: "read" | "search
   return false;
 }
 
-export function shouldBlockBlindTesterToolCall(toolName: string, input: unknown): { block: boolean; reason?: string } {
+export function shouldBlockBlindTesterToolCall(
+  toolName: string,
+  input: unknown,
+  cwd?: string,
+): { block: boolean; reason?: string } {
   const record = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   if (CODEGRAPH_EXPLORE_TOOL_RE.test(toolName)) {
     return {
@@ -137,17 +229,26 @@ export function shouldBlockBlindTesterToolCall(toolName: string, input: unknown)
   if (toolName === "read" || toolName === "grep" || toolName === "find" || toolName === "ls") {
     const rawPath = String(record.path ?? "");
     const mode = toolName === "read" ? "read" : "search";
-    if (!isAllowedBlindTesterPath(rawPath, mode)) {
+    const directAllowed = isAllowedBlindTesterPath(rawPath, mode, cwd);
+    const globAllowed =
+      !directAllowed &&
+      ((toolName === "grep" &&
+        typeof record.glob === "string" &&
+        isAllowedBlindTesterGlob(rawPath || ".", record.glob, cwd)) ||
+        (toolName === "find" &&
+          typeof record.pattern === "string" &&
+          isAllowedBlindTesterGlob(rawPath || ".", record.pattern, cwd)));
+    if (!directAllowed && !globAllowed) {
       return {
         block: true,
-        reason: `Blocked by blind-tester (Gamma_5) information barrier: ${toolName} on ${rawPath || "."} may expose internal implementation source. Scope reads/searches to docs/**, README/SPEC/DESIGN, schemas/**, or tests/**.`,
+        reason: `Blocked by blind-tester (Gamma_5) information barrier: ${toolName} on ${rawPath || "."} may expose internal implementation source. Scope reads/searches to docs/**, README/SPEC/DESIGN, schemas/**, public type stubs (.d.ts/.pyi/.h), tests/**, or external /tmp/** scratch.`,
       };
     }
     return { block: false };
   }
   if (toolName === "edit" || toolName === "write") {
     const rawPath = String(record.path ?? "");
-    if (!isAllowedBlindTesterPath(rawPath, "write")) {
+    if (!isAllowedBlindTesterPath(rawPath, "write", cwd)) {
       return {
         block: true,
         reason: `Blocked by blind-tester (Gamma_5) information barrier: writable Clean-Room TDD may only modify tests/** or /tmp/** (got ${rawPath || "(empty)"}).`,
@@ -180,7 +281,7 @@ export function shouldBlockBlindTesterToolCall(toolName: string, input: unknown)
       const subTool = match[1];
       const subPath = match[2] ?? match[3] ?? match[4] ?? "";
       const mode = subTool === "edit" || subTool === "write" ? "write" : subTool === "read" ? "read" : "search";
-      if (!isAllowedBlindTesterPath(subPath, mode)) {
+      if (!isAllowedBlindTesterPath(subPath, mode, cwd)) {
         return {
           block: true,
           reason: `Blocked by blind-tester (Gamma_5) information barrier: codemode ${subTool} on ${subPath} is forbidden.`,
@@ -579,8 +680,9 @@ export default function requiredSkillRouter(pi: ExtensionAPI) {
         ? runtimePersonaId === "blind-tester"
         : blindTesterActive ||
           isBlindTesterSystemPrompt(resolveEffectiveSystemPrompt(pi, ctx?.getSystemPrompt?.() ?? ""));
+    const callerCwd = (ctx as { cwd?: string } | undefined)?.cwd;
     if (effectiveBlindTester) {
-      const blindVerdict = shouldBlockBlindTesterToolCall(event.toolName, event.input);
+      const blindVerdict = shouldBlockBlindTesterToolCall(event.toolName, event.input, callerCwd);
       if (blindVerdict.block) {
         return { block: true, reason: blindVerdict.reason ?? "Blocked by blind-tester information barrier." };
       }
@@ -588,7 +690,7 @@ export default function requiredSkillRouter(pi: ExtensionAPI) {
     const universalVerdict = shouldBlockUniversalToolAdmission(
       event.toolName,
       event.input,
-      (ctx as { cwd?: string } | undefined)?.cwd,
+      callerCwd,
     );
     if (universalVerdict.block) {
       return { block: true, reason: universalVerdict.reason ?? "Blocked by tool admission policy." };
