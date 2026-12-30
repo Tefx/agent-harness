@@ -223,6 +223,66 @@ function parseViewports(raw) {
   });
 }
 
+const NETWORK_THROTTLE_PRESETS = {
+  none: null,
+  "slow-4g": {
+    offline: false,
+    latency: 562.5,
+    downloadThroughput: Math.floor(((1.6 * 1000 * 1000) / 8) * 0.9),
+    uploadThroughput: Math.floor(((750 * 1000) / 8) * 0.9),
+  },
+  "fast-3g": {
+    offline: false,
+    latency: 150,
+    downloadThroughput: Math.floor((1.5 * 1000 * 1000) / 8),
+    uploadThroughput: Math.floor((750 * 1000) / 8),
+  },
+};
+
+const MAX_LAYOUT_SHIFT_EVENTS = 64;
+const MAX_LAYOUT_SHIFT_SOURCES = 6;
+const CLS_SESSION_GAP_MS = 1000;
+const CLS_SESSION_WINDOW_MS = 5000;
+
+function computeSessionWindowCls(entries) {
+  let maxVal = 0;
+  let winVal = 0;
+  let winStart = -Infinity;
+  let prevT = -Infinity;
+  for (const e of entries || []) {
+    if (!e || e.after_input) continue;
+    const t = Number(e.t);
+    const value = Number(e.value);
+    if (!Number.isFinite(t) || !Number.isFinite(value) || value <= 0) continue;
+    if (t - prevT >= CLS_SESSION_GAP_MS || t - winStart >= CLS_SESSION_WINDOW_MS) {
+      winStart = t;
+      winVal = 0;
+    }
+    winVal += value;
+    prevT = t;
+    if (winVal > maxVal) maxVal = winVal;
+  }
+  return Number(maxVal.toFixed(4));
+}
+
+function summarizeLayoutShifts(raw) {
+  const events = Array.isArray(raw?.events) ? raw.events : [];
+  const cls = Number.isFinite(Number(raw?.max_cls))
+    ? Number(Number(raw.max_cls).toFixed(4))
+    : computeSessionWindowCls(events);
+  const layoutShifts = Number(raw?.non_input_shifts) || 0;
+  const interactiveLayoutShifts = Number(raw?.interactive_non_input_shifts) || 0;
+  const afterInputShifts = Number(raw?.after_input_shifts) || 0;
+  return {
+    cls,
+    layout_shifts: layoutShifts,
+    interactive_layout_shifts: interactiveLayoutShifts,
+    after_input_shifts: afterInputShifts,
+    events,
+    truncated: Boolean(raw?.truncated),
+  };
+}
+
 function mimeForImage(filePath) {
   const ext = path.extname(filePath).toLowerCase();
   if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
@@ -392,6 +452,29 @@ async function cmdProbe(positional, flags, multi) {
   const noSandbox = Boolean(flags["no-sandbox"]);
   const waitMs = Number(flags["wait-ms"] ?? 300);
   const idleMs = Number(flags["idle-ms"] ?? 800);
+  const throttle = typeof flags.throttle === "string" ? flags.throttle.trim().toLowerCase() : "none";
+  if (!Object.prototype.hasOwnProperty.call(NETWORK_THROTTLE_PRESETS, throttle)) {
+    throw new Error(
+      `Invalid --throttle "${flags.throttle}" (expected one of: ${Object.keys(NETWORK_THROTTLE_PRESETS).join(", ")})`,
+    );
+  }
+  const disableCache = Boolean(flags["disable-cache"]) || throttle !== "none";
+  let maxCls = null;
+  if (flags["max-cls"] !== undefined) {
+    if (flags["max-cls"] === true || String(flags["max-cls"]).trim() === "") {
+      throw new Error("Invalid --max-cls (expected a non-negative number, e.g. 0.1)");
+    }
+    const parsedMaxCls = Number(flags["max-cls"]);
+    if (!Number.isFinite(parsedMaxCls) || parsedMaxCls < 0) {
+      throw new Error(`Invalid --max-cls "${flags["max-cls"]}" (expected a non-negative number)`);
+    }
+    maxCls = parsedMaxCls;
+  }
+  const networkProfile = {
+    throttle,
+    cache_disabled: disableCache,
+    applies_to_url: /^https?:\/\//i.test(url),
+  };
   const waitSelector = typeof flags["wait-selector"] === "string" ? flags["wait-selector"] : null;
   const expectVisible =
     typeof flags["expect-visible"] === "string" && flags["expect-visible"].trim()
@@ -439,23 +522,130 @@ async function cmdProbe(positional, flags, multi) {
       });
       const page = await context.newPage();
 
-      // Install CLS & DOM mutation observers before page scripts run.
-      await page.addInitScript(() => {
-        window.__uiVerify = { cls: 0, shifts: 0 };
-        try {
-          const po = new PerformanceObserver((list) => {
-            for (const entry of list.getEntries()) {
-              if (!entry.hadRecentInput) {
-                window.__uiVerify.cls += entry.value || 0;
-                window.__uiVerify.shifts += 1;
+      if (disableCache || NETWORK_THROTTLE_PRESETS[throttle]) {
+        const cdp = await context.newCDPSession(page);
+        await cdp.send("Network.enable");
+        if (disableCache) {
+          await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
+        }
+        if (NETWORK_THROTTLE_PRESETS[throttle]) {
+          await cdp.send("Network.emulateNetworkConditions", NETWORK_THROTTLE_PRESETS[throttle]);
+        }
+      }
+
+      // Install CLS & layout-shift source observer before page scripts run.
+      await page.addInitScript(
+        ({ maxEvents, maxSources, gapMs, windowMs }) => {
+          const INTERACTIVE_SEL =
+            'button,a[href],input,select,textarea,summary,[role="button"],[role="link"],[role="menuitem"],[role="tab"],[role="checkbox"],[role="radio"],[role="switch"],[tabindex]:not([tabindex="-1"])';
+          const roundRect = (r) =>
+            r
+              ? {
+                  x: Number(r.x.toFixed(1)),
+                  y: Number(r.y.toFixed(1)),
+                  w: Number(r.width.toFixed(1)),
+                  h: Number(r.height.toFixed(1)),
+                }
+              : null;
+          const describeNode = (node) => {
+            if (!node || node.nodeType !== 1) return { selector: "(detached)", interactive: false };
+            const tag = node.tagName.toLowerCase();
+            let selector = tag;
+            if (node.id && /^[A-Za-z0-9_-]{1,64}$/.test(node.id)) {
+              selector = `${tag}#${node.id}`;
+            } else {
+              const tid = node.getAttribute && node.getAttribute("data-testid");
+              if (tid && /^[A-Za-z0-9_.:-]{1,64}$/.test(tid)) {
+                selector = `${tag}[data-testid="${tid}"]`;
+              } else if (typeof node.className === "string" && node.className.trim()) {
+                const classes = node.className
+                  .trim()
+                  .split(/\s+/)
+                  .filter((c) => /^[A-Za-z0-9_-]{1,48}$/.test(c))
+                  .slice(0, 2);
+                if (classes.length) selector = `${tag}.${classes.join(".")}`;
               }
             }
-          });
-          po.observe({ type: "layout-shift", buffered: true });
-        } catch {
-          // ignore if unsupported
-        }
-      });
+            const interactive = Boolean(node.closest && node.closest(INTERACTIVE_SEL));
+            return { selector, interactive };
+          };
+          let winVal = 0;
+          let winStart = -Infinity;
+          let prevT = -Infinity;
+          window.__uiVerify = {
+            max_cls: 0,
+            non_input_shifts: 0,
+            interactive_non_input_shifts: 0,
+            after_input_shifts: 0,
+            truncated: false,
+            events: [],
+          };
+          try {
+            const po = new PerformanceObserver((list) => {
+              for (const entry of list.getEntries()) {
+                const value = Number(entry.value || 0);
+                const t = Number(entry.startTime || 0);
+                if (!Number.isFinite(value) || value <= 0 || !Number.isFinite(t)) continue;
+                const afterInput = Boolean(entry.hadRecentInput);
+                const rawSources = Array.isArray(entry.sources) ? entry.sources : [];
+                const sources = [];
+                let anyInteractive = false;
+                for (let i = 0; i < rawSources.length; i++) {
+                  const s = rawSources[i];
+                  const info = describeNode(s && s.node);
+                  if (info.interactive) anyInteractive = true;
+                  if (sources.length < maxSources) {
+                    const from = roundRect(s && s.previousRect);
+                    const to = roundRect(s && s.currentRect);
+                    sources.push({
+                      selector: info.selector,
+                      interactive: info.interactive,
+                      from,
+                      to,
+                      dx: from && to ? Number((to.x - from.x).toFixed(1)) : 0,
+                      dy: from && to ? Number((to.y - from.y).toFixed(1)) : 0,
+                    });
+                  }
+                }
+                if (afterInput) {
+                  window.__uiVerify.after_input_shifts += 1;
+                } else {
+                  if (t - prevT >= gapMs || t - winStart >= windowMs) {
+                    winStart = t;
+                    winVal = 0;
+                  }
+                  winVal += value;
+                  prevT = t;
+                  if (winVal > window.__uiVerify.max_cls) {
+                    window.__uiVerify.max_cls = winVal;
+                  }
+                  window.__uiVerify.non_input_shifts += 1;
+                  if (anyInteractive) window.__uiVerify.interactive_non_input_shifts += 1;
+                }
+                if (window.__uiVerify.events.length < maxEvents) {
+                  window.__uiVerify.events.push({
+                    t: Number(t.toFixed(1)),
+                    value: Number(value.toFixed(4)),
+                    after_input: afterInput,
+                    sources,
+                  });
+                } else {
+                  window.__uiVerify.truncated = true;
+                }
+              }
+            });
+            po.observe({ type: "layout-shift", buffered: true });
+          } catch {
+            // ignore if unsupported
+          }
+        },
+        {
+          maxEvents: MAX_LAYOUT_SHIFT_EVENTS,
+          maxSources: MAX_LAYOUT_SHIFT_SOURCES,
+          gapMs: CLS_SESSION_GAP_MS,
+          windowMs: CLS_SESSION_WINDOW_MS,
+        },
+      );
 
       const consoleErrors = [];
       const pageErrors = [];
@@ -740,13 +930,6 @@ async function cmdProbe(positional, flags, multi) {
 
       if (idleMs > 0) {
         dynamic.idle = await page.evaluate(async (ms) => {
-          let rafFrames = 0;
-          let running = true;
-          const tick = () => {
-            if (!running) return;
-            rafFrames++;
-            requestAnimationFrame(tick);
-          };
           // Count DOM subtree full clears (e.g. innerHTML = "" flicker).
           let removedNodes = 0;
           const mo = new MutationObserver((muts) => {
@@ -754,8 +937,7 @@ async function cmdProbe(positional, flags, multi) {
           });
           mo.observe(document.body, { childList: true, subtree: true });
 
-          // Sample independent page rAF activity indirectly via Performance long-task + own counter.
-          // Also hook requestAnimationFrame briefly to observe app-owned idle spin!
+          // Hook requestAnimationFrame briefly to observe app-owned idle spin.
           let appRafCalls = 0;
           const origRaf = window.requestAnimationFrame.bind(window);
           window.requestAnimationFrame = (cb) => {
@@ -765,20 +947,22 @@ async function cmdProbe(positional, flags, multi) {
           try {
             await new Promise((r) => setTimeout(r, ms));
           } finally {
-            running = false;
             window.requestAnimationFrame = origRaf;
             mo.disconnect();
           }
           return {
             window_ms: ms,
-            cls: Number(((window.__uiVerify && window.__uiVerify.cls) || 0).toFixed(4)),
-            layout_shifts: (window.__uiVerify && window.__uiVerify.shifts) || 0,
             app_raf_calls: appRafCalls,
             dom_removed_nodes: removedNodes,
-            _probe_unused: rafFrames,
           };
         }, idleMs);
-        delete dynamic.idle._probe_unused;
+      }
+
+      const rawLayoutShifts = await page.evaluate(() => window.__uiVerify || null);
+      const layoutStability = summarizeLayoutShifts(rawLayoutShifts);
+      if (dynamic.idle) {
+        dynamic.idle.cls = layoutStability.cls;
+        dynamic.idle.layout_shifts = layoutStability.layout_shifts;
       }
 
       // Run optional plugin per-viewport hooks immediately before screenshot capture.
@@ -872,6 +1056,9 @@ async function cmdProbe(positional, flags, multi) {
           `reflow_jump(dx=${dynamic.reflow_delta_px.dx},dw=${dynamic.reflow_delta_px.dw})`,
         );
       }
+      if (maxCls !== null && layoutStability.cls > maxCls) {
+        issues.push(`cls_exceeded(cls=${layoutStability.cls},max=${maxCls})`);
+      }
       for (const iss of issues) allIssues.push(`${vpTag}:${iss}`);
 
       results.push({
@@ -885,6 +1072,7 @@ async function cmdProbe(positional, flags, multi) {
         failed_requests: failedRequests,
         ...domAudit,
         canvas_liveness: canvasLiveness,
+        layout_stability: layoutStability,
         dynamic,
         issues,
       });
@@ -900,6 +1088,7 @@ async function cmdProbe(positional, flags, multi) {
     target: url,
     browser_executable: executablePath,
     gpu_profile: effectiveGpu,
+    network_profile: networkProfile,
     issues: allIssues,
     viewports: results,
   };
@@ -1518,13 +1707,16 @@ const SUBCOMMAND_HELP = {
     "  Check system Chrome/Chromium, playwright-core, WebGL2 profiles, and UI/CJK fonts.",
   probe:
     "Usage: ui_verify.mjs probe <url-or-file> [options]\n" +
-    "  --viewport <WxH[,WxH...]>     Viewport list (default: 1280x800)\n" +
+    "  --viewport <WxH[,WxH...]>     Viewport list (default: 1440x900)\n" +
     "  --dpr <n>                     Device scale factor (default: 2)\n" +
     "  --theme <light|dark>          Color scheme (default: light)\n" +
     "  --gpu <auto|vulkan|swiftshader>  Linux WebGL2 backend (default: auto)\n" +
     "  --no-sandbox                  Disable Chromium sandbox (or UI_VERIFY_NO_SANDBOX=1)\n" +
     "  --wait-ms <ms>                Settle delay after load (default: 300)\n" +
     "  --idle-ms <ms>                Animation/RAF sample window (default: 800)\n" +
+    "  --throttle <none|slow-4g|fast-3g>  Emulate network throttling via CDP (implies --disable-cache)\n" +
+    "  --disable-cache               Disable Chromium HTTP cache via CDP for cold-load checks\n" +
+    "  --max-cls <n>                 Flag session-window CLS > n as an issue (opt-in)\n" +
     "  --wait-selector <css>         Wait for selector before probing\n" +
     "  --expect-visible <sel,...>    Require selectors visible in viewport\n" +
     "  --toggle-selector <css>       Click selector and measure main-canvas reflow delta\n" +

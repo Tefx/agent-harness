@@ -541,3 +541,246 @@ export async function publish(session, payload) {
     assert tui_fail["mockpub"]["target"] == "tui-target"
     assert tui_fail["mockpub"]["exitCode"] == 7
     assert tui_fail["mockpub"]["pngBytes"] > 500
+
+
+def test_ui_verify_layout_stability_flag_validation_and_help(tmp_path: Path) -> None:
+    """Validate --throttle / --max-cls fail closed before Chromium launch and help documents new flags."""
+    html_file = tmp_path / "tiny.html"
+    html_file.write_text("<!doctype html><html><body>ok</body></html>", encoding="utf-8")
+
+    help_probe = subprocess.run(
+        ["node", str(SCRIPT), "probe", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert help_probe.returncode == 0
+    assert "default: 1440x900" in help_probe.stdout
+    assert "--throttle" in help_probe.stdout
+    assert "--disable-cache" in help_probe.stdout
+    assert "--max-cls" in help_probe.stdout
+
+    for bad_args, needle in (
+        (["--throttle", "dialup"], "Invalid --throttle"),
+        (["--max-cls", "-0.1"], "Invalid --max-cls"),
+        (["--max-cls", "nan"], "Invalid --max-cls"),
+        (["--max-cls"], "Invalid --max-cls"),
+    ):
+        res = subprocess.run(
+            ["node", str(SCRIPT), "probe", str(html_file), *bad_args],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert res.returncode != 0
+        assert needle in (res.stderr + res.stdout)
+
+
+def test_ui_verify_session_window_cls_sources_and_max_cls(tmp_path: Path) -> None:
+    """Verify exact Chrome max session-window CLS, interactive source attribution, and opt-in --max-cls."""
+    if not _has_runtime():
+        pytest.skip("node, system Chromium, or cached playwright-core unavailable")
+
+    shift_html = tmp_path / "two-windows.html"
+    shift_html.write_text(
+        """<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { margin: 0; font-family: sans-serif; background: #fff; color: #111; }
+    #status-card { height: 180px; width: 100%; background: #eef; }
+    #submit-btn { display: block; width: 760px; height: 120px; margin: 16px; }
+  </style>
+</head>
+<body>
+  <div id="slot-a"></div>
+  <div id="status-card">Status</div>
+  <div id="slot-b"></div>
+  <button id="submit-btn" type="button">Deploy now</button>
+  <script>
+    // Window 1 (~120ms): smaller shift affecting #status-card + #submit-btn
+    setTimeout(() => {
+      const a = document.getElementById("slot-a");
+      a.style.height = "60px";
+      a.textContent = "Notice";
+    }, 120);
+    // Window 2 (~1450ms, >1000ms gap): larger shift pushing #submit-btn further down
+    setTimeout(() => {
+      const b = document.getElementById("slot-b");
+      b.style.height = "220px";
+      b.textContent = "Late banner";
+    }, 1450);
+  </script>
+</body>
+</html>
+""",
+        encoding="utf-8",
+    )
+
+    res = _run_ui_verify(
+        "probe",
+        str(shift_html),
+        "--viewport",
+        "800x600",
+        "--dpr",
+        "1",
+        "--wait-ms",
+        "1750",
+        "--idle-ms",
+        "150",
+        "--strict",
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    data = json.loads(res.stdout)
+    assert data["ok"] is True
+    assert data["network_profile"] == {
+        "throttle": "none",
+        "cache_disabled": False,
+        "applies_to_url": False,
+    }
+
+    vp = data["viewports"][0]
+    ls = vp["layout_stability"]
+    assert ls["layout_shifts"] >= 2
+    assert ls["interactive_layout_shifts"] >= 1
+    assert ls["after_input_shifts"] == 0
+    assert ls["truncated"] is False
+    assert vp["dynamic"]["idle"]["cls"] == ls["cls"]
+    assert vp["dynamic"]["idle"]["layout_shifts"] == ls["layout_shifts"]
+
+    non_input_events = [e for e in ls["events"] if not e["after_input"]]
+    naive_sum = round(sum(e["value"] for e in non_input_events), 4)
+    # Two windows separated by >1000ms: max session-window CLS must be strictly smaller than naive sum.
+    assert ls["cls"] > 0.05
+    assert ls["cls"] < naive_sum - 0.02, f"expected session-window CLS ({ls['cls']}) < naive sum ({naive_sum})"
+
+    btn_sources = [
+        s
+        for e in non_input_events
+        for s in e["sources"]
+        if s["selector"] == "button#submit-btn"
+    ]
+    assert btn_sources, f"expected button#submit-btn in sources: {non_input_events}"
+    assert any(s["interactive"] is True and s["dy"] >= 150 and s["from"] and s["to"] for s in btn_sources)
+
+    # --idle-ms 0 still reports layout_stability cleanly and opt-in --max-cls triggers --strict failure.
+    res_strict = _run_ui_verify(
+        "probe",
+        str(shift_html),
+        "--viewport",
+        "800x600",
+        "--dpr",
+        "1",
+        "--wait-ms",
+        "1750",
+        "--idle-ms",
+        "0",
+        "--max-cls",
+        "0.01",
+        "--strict",
+        ok=False,
+    )
+    assert res_strict.returncode == 1
+    strict_data = json.loads(res_strict.stdout)
+    assert strict_data["ok"] is False
+    assert any("cls_exceeded(" in iss for iss in strict_data["issues"])
+    assert strict_data["viewports"][0]["layout_stability"]["cls"] > 0.05
+
+
+def test_ui_verify_after_input_separation_and_http_throttle(tmp_path: Path) -> None:
+    """Verify hadRecentInput shifts stay separate from standard CLS and CDP throttling works over HTTP."""
+    if not _has_runtime():
+        pytest.skip("node, system Chromium, or cached playwright-core unavailable")
+
+    import http.server
+    import threading
+
+    page_html = """<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { margin: 0; font-family: sans-serif; background: #fff; color: #111; }
+    #toggle { margin: 12px; padding: 8px 14px; }
+    #panel { height: 0; overflow: hidden; background: #eef; }
+    #panel.open { height: 140px; }
+    #below { margin: 12px; height: 80px; background: #efe; }
+  </style>
+</head>
+<body>
+  <button id="toggle" type="button">Toggle</button>
+  <div id="panel">Expanded</div>
+  <div id="below">Below content</div>
+  <script src="/asset.js"></script>
+  <script>
+    document.getElementById("toggle").addEventListener("click", () => {
+      document.getElementById("panel").classList.toggle("open");
+    });
+  </script>
+</body>
+</html>
+"""
+    asset_js = "window.__assetLoaded = true;\n" + ("// pad\n" * 4000)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/asset.js":
+                body = asset_js.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            body = page_html.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        res = _run_ui_verify(
+            "probe",
+            f"http://127.0.0.1:{port}/",
+            "--viewport",
+            "800x600",
+            "--dpr",
+            "1",
+            "--wait-ms",
+            "150",
+            "--idle-ms",
+            "150",
+            "--toggle-selector",
+            "#toggle",
+            "--throttle",
+            "slow-4g",
+            "--strict",
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    data = json.loads(res.stdout)
+    assert data["ok"] is True
+    assert data["network_profile"] == {
+        "throttle": "slow-4g",
+        "cache_disabled": True,
+        "applies_to_url": True,
+    }
+    ls = data["viewports"][0]["layout_stability"]
+    # Synchronous shift triggered directly inside click handler has hadRecentInput=true:
+    # it must NOT inflate standard CLS, while remaining observable via after_input_shifts.
+    assert ls["cls"] == 0
+    assert ls["layout_shifts"] == 0
+    assert ls["after_input_shifts"] >= 1
+
