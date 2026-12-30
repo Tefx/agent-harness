@@ -379,6 +379,32 @@ def render(
     # Retire only our generated 0.8 artifacts, never files in the operator's legacy store.
     for name in ("compaction", "subagent-runtime", "tool-policy", "thinking-policy"):
         (output / "larva" / f"{name}.json").unlink(missing_ok=True)
+
+    for sub in ("skills", "prompts", "scripts"):
+        shutil.rmtree(output / sub, ignore_errors=True)
+    for name, local_md in _overlay_skill_supplements(root, overlay).items():
+        if not host_matches(policy["skills"].get(name), effective_host_id):
+            continue
+        base_skill_dir = root / "skills" / name
+        dest_skill_dir = output / "skills" / name
+        dest_skill_dir.mkdir(parents=True, exist_ok=True)
+        _atomic_replace_file(
+            dest_skill_dir / "SKILL.md",
+            _merge_markdown_supplement(base_skill_dir / "SKILL.md", local_md, str(local_md)),
+            0o644,
+        )
+        for child in sorted(base_skill_dir.iterdir()):
+            if child.name == "SKILL.md" or child.name.startswith(".") or child.name == "__pycache__":
+                continue
+            (dest_skill_dir / child.name).symlink_to(child.resolve())
+    for target_name, local_md in _overlay_prompt_supplements(root, overlay).items():
+        _atomic_replace_file(
+            output / "prompts" / target_name,
+            _merge_markdown_supplement(root / "pi/prompts" / target_name, local_md, str(local_md)),
+            0o644,
+        )
+    for script_name, script_src in _overlay_scripts(root, overlay).items():
+        _atomic_replace_file(output / "scripts" / script_name, script_src.read_bytes(), 0o755)
     return output
 
 
@@ -463,6 +489,69 @@ def install_pi_mcp_config(pi_dir: Path, generated_path: Path, managed: set[str])
 def _children(parent: Path | None, pattern: str = "*") -> dict[str, Path]:
     return {path.name: path for path in sorted(parent.glob(pattern))
             if not path.name.startswith(".") and path.name != "__pycache__" and path.exists()} if parent else {}
+
+
+def _merge_markdown_supplement(base_file: Path, local_file: Path, label: str) -> bytes:
+    base_text = base_file.read_text(encoding="utf-8").rstrip()
+    local_text = local_file.read_text(encoding="utf-8").strip()
+    if not local_text or local_text == "---" or local_text.startswith(("---\n", "---\r\n")):
+        raise ValueError(f"{label} must contain non-empty markdown without YAML frontmatter")
+    return f"{base_text}\n\n{local_text}\n".encode("utf-8")
+
+
+def _overlay_skill_supplements(root: Path, overlay: Path | None) -> dict[str, Path]:
+    if overlay is None or not (overlay / "skills").is_dir():
+        return {}
+    supplements: dict[str, Path] = {}
+    for path in sorted((overlay / "skills").iterdir()):
+        if path.name.startswith(".") or path.name == "__pycache__" or not path.is_dir():
+            continue
+        local_md = path / "SKILL.local.md"
+        if not local_md.exists():
+            continue
+        if local_md.is_symlink() or not local_md.is_file():
+            raise ValueError(f"Skill supplement must be a regular file: {local_md}")
+        if (path / "SKILL.md").exists():
+            raise ValueError(f"Ambiguous skill overlay (both SKILL.md and SKILL.local.md): {path}")
+        if not (root / "skills" / path.name / "SKILL.md").is_file():
+            raise ValueError(f"Orphan skill supplement without public base skill: {local_md}")
+        supplements[path.name] = local_md
+    return supplements
+
+
+def _overlay_prompt_supplements(root: Path, overlay: Path | None) -> dict[str, Path]:
+    prompts_dir = overlay / "pi/prompts" if overlay is not None else None
+    if prompts_dir is None or not prompts_dir.is_dir():
+        return {}
+    supplements: dict[str, Path] = {}
+    for local_md in sorted(prompts_dir.glob("*.local.md")):
+        if local_md.name.startswith("."):
+            continue
+        if local_md.is_symlink() or not local_md.is_file():
+            raise ValueError(f"Prompt supplement must be a regular file: {local_md}")
+        target_name = f"{local_md.name[:-len('.local.md')]}.md"
+        if (prompts_dir / target_name).exists():
+            raise ValueError(f"Ambiguous prompt overlay (both {target_name} and {local_md.name}): {prompts_dir}")
+        if not (root / "pi/prompts" / target_name).is_file():
+            raise ValueError(f"Orphan prompt supplement without public base prompt: {local_md}")
+        supplements[target_name] = local_md
+    return supplements
+
+
+def _overlay_scripts(root: Path, overlay: Path | None) -> dict[str, Path]:
+    scripts_dir = overlay / "pi/scripts" if overlay is not None else None
+    if scripts_dir is None or not scripts_dir.is_dir():
+        return {}
+    entries: dict[str, Path] = {}
+    for path in sorted(scripts_dir.iterdir()):
+        if path.name.startswith(".") or path.name == "__pycache__":
+            continue
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Overlay script must be a regular file: {path}")
+        if (root / "pi/scripts" / path.name).exists():
+            raise ValueError(f"Overlay script collides with public script {path.name}: {path}")
+        entries[path.name] = path
+    return entries
 
 
 def _raw_target(link: Path) -> Path:
@@ -583,32 +672,130 @@ def prune_dead_child_runtimes(runtime: Path) -> None:
             continue
 
 
+def _materialize_rendered_assets(
+    output: Path,
+    rendered_root: Path,
+    active_skills: set[str],
+    active_prompts: set[str],
+) -> None:
+    if not active_skills and not active_prompts:
+        return
+    _require_directory_path(rendered_root)
+    if active_skills:
+        skills_dest = rendered_root / "skills"
+        _require_directory_path(skills_dest)
+        skills_dest.mkdir(parents=True, exist_ok=True)
+        for name in sorted(active_skills):
+            src_dir = output / "skills" / name
+            dest_dir = skills_dest / name
+            _require_directory_path(dest_dir)
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            _atomic_replace_file(dest_dir / "SKILL.md", (src_dir / "SKILL.md").read_bytes(), 0o644)
+            expected_children = {"SKILL.md"}
+            for child in sorted(src_dir.iterdir()):
+                if child.name == "SKILL.md":
+                    continue
+                expected_children.add(child.name)
+                target = Path(os.readlink(child)) if child.is_symlink() else child.resolve()
+                dest_child = dest_dir / child.name
+                if not (dest_child.is_symlink() and _raw_target(dest_child) == target):
+                    _replace_link(dest_child, target)
+            for existing in list(dest_dir.iterdir()):
+                if existing.name not in expected_children:
+                    if existing.is_dir() and not existing.is_symlink():
+                        shutil.rmtree(existing)
+                    else:
+                        existing.unlink()
+    if active_prompts:
+        prompts_dest = rendered_root / "prompts"
+        _require_directory_path(prompts_dest)
+        prompts_dest.mkdir(parents=True, exist_ok=True)
+        for name in sorted(active_prompts):
+            _atomic_replace_file(prompts_dest / name, (output / "prompts" / name).read_bytes(), 0o644)
+
+
+def _prune_rendered_assets(
+    rendered_root: Path,
+    active_skills: set[str],
+    active_prompts: set[str],
+) -> None:
+    if rendered_root.is_symlink() or not rendered_root.is_dir():
+        return
+    skills_dest = rendered_root / "skills"
+    if skills_dest.is_dir() and not skills_dest.is_symlink():
+        for entry in list(skills_dest.iterdir()):
+            if entry.name not in active_skills:
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+        if not any(skills_dest.iterdir()):
+            skills_dest.rmdir()
+    prompts_dest = rendered_root / "prompts"
+    if prompts_dest.is_dir() and not prompts_dest.is_symlink():
+        for entry in list(prompts_dest.iterdir()):
+            if entry.name not in active_prompts:
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+        if not any(prompts_dest.iterdir()):
+            prompts_dest.rmdir()
+    if not any(rendered_root.iterdir()):
+        rendered_root.rmdir()
+
+
 def desired_assets(
     root: Path,
     overlay: Path | None,
     *,
     host_id: str | None = None,
+    rendered_root: Path | None = None,
 ) -> dict[str, dict[str, Path]]:
     override = overlay / "pi" if overlay else None
+    rendered_pi = rendered_root if rendered_root is not None else (root / ".build/pi")
     policy = load_asset_host_policy(overlay)
-    raw_skills = {**_children(root / "skills"), **_children(overlay / "skills" if overlay else None)}
+    skill_supplements = _overlay_skill_supplements(root, overlay)
+    overlay_skills = {
+        name: path for name, path in _children(overlay / "skills" if overlay else None).items()
+        if name not in skill_supplements
+    }
+    raw_skills = {
+        **_children(root / "skills"),
+        **overlay_skills,
+        **{name: rendered_pi / "skills" / name for name in skill_supplements},
+    }
     skills = {
         name: target
         for name, target in raw_skills.items()
         if host_matches(policy["skills"].get(name), host_id)
     }
+    base_prompts = {
+        name: path for name, path in _children(root / "pi/prompts", "*.md").items()
+        if not name.endswith(".local.md")
+    }
+    prompt_supplements = _overlay_prompt_supplements(root, overlay)
+    overlay_prompts = {
+        name: path for name, path in _children(override / "prompts" if override else None, "*.md").items()
+        if not name.endswith(".local.md") and name not in prompt_supplements
+    }
     return {
         "skills": skills,
         "extensions": {**_children(root / "pi/extensions"), **_children(override / "extensions" if override else None)},
-        "prompts": {**_children(root / "pi/prompts", "*.md"), **_children(override / "prompts" if override else None, "*.md")},
+        "prompts": {
+            **base_prompts,
+            **overlay_prompts,
+            **{name: rendered_pi / "prompts" / name for name in prompt_supplements},
+        },
     }
 
 
 def install(root: Path, overlay: Path | None, home: Path, pi_dir: Path, output: Path, *, verbose: bool) -> None:
     override = overlay / "pi" if overlay else None
     larva = resolve_larva_home(home)
+    rendered_root = pi_dir / ".rendered"
     paths = {"skills": pi_dir / "skills", "extensions": pi_dir / "extensions", "prompts": pi_dir / "prompts"}
-    for directory in (pi_dir, pi_dir / "scripts", larva, *paths.values()):
+    for directory in (pi_dir, pi_dir / "scripts", rendered_root, larva, *paths.values()):
         _require_directory_path(directory)
     manifest_path = pi_dir / ".harness-managed.json"
     first_install = not manifest_path.exists() and not manifest_path.is_symlink()
@@ -617,13 +804,17 @@ def install(root: Path, overlay: Path | None, home: Path, pi_dir: Path, output: 
     else:
         legacy_overlay = _read_overlay(overlay, "pi/legacy-managed.json")
         prior = {key: sorted(_manifest_names(LEGACY_MANAGED, key) | _manifest_names(legacy_overlay, key))
-                 for key in (*paths, "mcp_servers")}
+                 for key in (*paths, "mcp_servers", "scripts")}
     previous_links = {key: _manifest_links(prior, key) for key in paths}
     previous_settings = _manifest_names(prior, "settings_keys")
     previous_mcp = _manifest_names(prior, "mcp_servers")
-    roots = (root, *((overlay,) if overlay else ()))
-    active = desired_assets(root, overlay, host_id=resolve_host_id(pi_dir))
+    previous_scripts = _manifest_names(prior, "scripts")
+    roots = (root, rendered_root, *((overlay,) if overlay else ()))
+    active = desired_assets(root, overlay, host_id=resolve_host_id(pi_dir), rendered_root=rendered_root)
+    active_rendered_skills = set(_overlay_skill_supplements(root, overlay)) & set(active["skills"])
+    active_rendered_prompts = set(_overlay_prompt_supplements(root, overlay)) & set(active["prompts"])
     pi_dir.mkdir(parents=True, exist_ok=True)
+    _materialize_rendered_assets(output, rendered_root, active_rendered_skills, active_rendered_prompts)
     settings = install_pi_settings(pi_dir, output / "settings.base.merged.json", previous_settings)
     seed = override / "trust.seed.json" if override else None
     trust = pi_dir / "trust.json"
@@ -648,14 +839,26 @@ def install(root: Path, overlay: Path | None, home: Path, pi_dir: Path, output: 
     rendered_mcp = read_json(output / "mcp.json")
     if "vectl" in _object(rendered_mcp.get("mcpServers", {}), "mcpServers"):
         install_vectl_plan_admission_adapter(scripts / ADAPTER, pi_dir / "scripts" / ADAPTER, output / "mcp.json")
+    core_scripts = frozenset({ADAPTER, "review_report_validator.py", "ui_verify.mjs"})
     for script_name in ("review_report_validator.py", "ui_verify.mjs"):
         _atomic_replace_file(pi_dir / "scripts" / script_name, (scripts / script_name).read_bytes(), 0o755)
+    overlay_scripts = _overlay_scripts(root, overlay)
+    for stale_script in previous_scripts - set(overlay_scripts):
+        if Path(stale_script).name != stale_script or stale_script in {".", ".."} or stale_script in core_scripts:
+            continue
+        stale_path = pi_dir / "scripts" / stale_script
+        if stale_path.exists() or stale_path.is_symlink():
+            stale_path.unlink()
+    for script_name, script_src in overlay_scripts.items():
+        _atomic_replace_file(pi_dir / "scripts" / script_name, script_src.read_bytes(), 0o755)
     manifest: dict[str, Any] = {}
     count = install_pi_mcp_config(pi_dir, output / "mcp.json", previous_mcp)
     for name, directory in paths.items():
         manifest[name] = _reconcile_links(directory, active[name], previous_links[name], roots, home,
                                           first_install=first_install, verbose=verbose)
+    _prune_rendered_assets(rendered_root, active_rendered_skills, active_rendered_prompts)
     manifest["mcp_servers"] = sorted(rendered_mcp["mcpServers"])
+    manifest["scripts"] = sorted(overlay_scripts)
     manifest["settings_keys"] = sorted(read_json(output / "settings.base.merged.json"))
     _write_json(manifest_path, manifest)
     print(f"Installed Pi configuration ({count} managed MCP servers)")

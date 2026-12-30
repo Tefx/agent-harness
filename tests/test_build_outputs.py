@@ -304,4 +304,65 @@ def test_build_supports_excluding_vectl_ordered_default_tools_and_secret_models_
     assert (out / "models.json").stat().st_mode & 0o777 == 0o600
 
 
+def test_overlay_skill_prompt_supplements_and_scripts_render_and_fail_closed(isolated_harness) -> None:
+    root, home, _, env = isolated_harness
+    overlay = home / "supplement-overlay"
+    (overlay / "skills/ui-craft").mkdir(parents=True)
+    (overlay / "skills/ui-craft/SKILL.local.md").write_text("## Local UI Addendum\n\nExtra guidance.\n")
+    (overlay / "pi/prompts").mkdir(parents=True)
+    (overlay / "pi/prompts/ui-design.local.md").write_text("## Local Prompt Addendum\n\nExtra step.\n")
+    (overlay / "pi/scripts").mkdir(parents=True)
+    (overlay / "pi/scripts/ui_verify.custom.mjs").write_text("export const ok = true;\n")
+
+    out = _build(root, env, "--overlay", str(overlay))
+    merged_skill = (out / "skills/ui-craft/SKILL.md").read_text()
+    assert merged_skill.startswith((root / "skills/ui-craft/SKILL.md").read_text().rstrip())
+    assert merged_skill.endswith("\n\n## Local UI Addendum\n\nExtra guidance.\n")
+    assert (out / "skills/ui-craft/profiles").is_symlink()
+    assert (out / "skills/ui-craft/profiles").resolve() == (root / "skills/ui-craft/profiles").resolve()
+
+    merged_prompt = (out / "prompts/ui-design.md").read_text()
+    assert merged_prompt.startswith((root / "pi/prompts/ui-design.md").read_text().rstrip())
+    assert merged_prompt.endswith("\n\n## Local Prompt Addendum\n\nExtra step.\n")
+    assert (out / "scripts/ui_verify.custom.mjs").read_text() == "export const ok = true;\n"
+
+    # --no-overlay produces none of the overlay supplements or scripts.
+    pub_out = _build(root, env, "--no-overlay")
+    assert not (pub_out / "skills").exists()
+    assert not (pub_out / "prompts").exists()
+    assert not (pub_out / "scripts").exists()
+
+    # Fail closed on frontmatter inside .local.md, orphan supplement, ambiguity, or script collision.
+    (overlay / "skills/ui-craft/SKILL.local.md").write_text("---\nname: bad\n---\nBody\n")
+    bad_fm = subprocess.run(
+        [sys.executable, str(root / "scripts/build.py"), "--overlay", str(overlay)],
+        cwd=root, env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert bad_fm.returncode != 0 and "frontmatter" in bad_fm.stderr
+
+    (overlay / "skills/ui-craft/SKILL.local.md").write_text("## OK\n")
+    (overlay / "skills/ui-craft/SKILL.md").write_text("---\nname: ui-craft\n---\nConflict\n")
+    bad_amb = subprocess.run(
+        [sys.executable, str(root / "scripts/build.py"), "--overlay", str(overlay)],
+        cwd=root, env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert bad_amb.returncode != 0 and "Ambiguous" in bad_amb.stderr
+    (overlay / "skills/ui-craft/SKILL.md").unlink()
+
+    (overlay / "pi/prompts/ghost.local.md").write_text("Orphan\n")
+    bad_orphan = subprocess.run(
+        [sys.executable, str(root / "scripts/build.py"), "--overlay", str(overlay)],
+        cwd=root, env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert bad_orphan.returncode != 0 and "Orphan" in bad_orphan.stderr
+    (overlay / "pi/prompts/ghost.local.md").unlink()
+
+    (overlay / "pi/scripts/ui_verify.mjs").write_text("// collision\n")
+    bad_col = subprocess.run(
+        [sys.executable, str(root / "scripts/build.py"), "--overlay", str(overlay)],
+        cwd=root, env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert bad_col.returncode != 0 and "collides" in bad_col.stderr
+
+
 

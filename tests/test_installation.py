@@ -387,3 +387,39 @@ def test_first_install_backs_up_differing_models_json_once(isolated_harness) -> 
     assert any(b.read_text(encoding="utf-8") == '{"providers":{"linked":{}}}\n' for b in backups_after)
 
 
+def test_overlay_supplements_and_scripts_install_decoupled_from_build_only_and_reconcile_back(isolated_harness) -> None:
+    root, home, pi, env = isolated_harness
+    overlay = home / "supp-overlay"
+    (overlay / "skills/ui-craft").mkdir(parents=True)
+    (overlay / "skills/ui-craft/SKILL.local.md").write_text("## Local Visual Section\n\nOverlay body.\n")
+    (overlay / "pi/prompts").mkdir(parents=True)
+    (overlay / "pi/prompts/ui-review.local.md").write_text("## Local Review Addendum\n\nOverlay note.\n")
+    (overlay / "pi/scripts").mkdir(parents=True)
+    (overlay / "pi/scripts/ui_verify.extra.mjs").write_text("export function prepare() { return null; }\n")
+
+    run(root, env, "build.py", "--overlay", str(overlay), "--install")
+    assert (pi / "skills/ui-craft").is_symlink()
+    assert (pi / "skills/ui-craft").resolve() == (pi / ".rendered/skills/ui-craft").resolve()
+    assert (pi / "skills/ui-craft/SKILL.md").read_text().endswith("## Local Visual Section\n\nOverlay body.\n")
+    assert (pi / "skills/ui-craft/profiles/web.md").is_file()
+    assert (pi / "prompts/ui-review.md").is_symlink()
+    assert (pi / "prompts/ui-review.md").resolve() == (pi / ".rendered/prompts/ui-review.md").resolve()
+    assert (pi / "prompts/ui-review.md").read_text().endswith("## Local Review Addendum\n\nOverlay note.\n")
+    extra_script = pi / "scripts/ui_verify.extra.mjs"
+    assert extra_script.is_file() and not extra_script.is_symlink()
+    assert stat.S_IMODE(extra_script.stat().st_mode) == 0o755
+
+    # A build-only --no-overlay run MUST NOT disturb live installed .rendered targets or symlinks.
+    run(root, env, "build.py", "--no-overlay")
+    assert (pi / "skills/ui-craft/SKILL.md").is_file()
+    assert (pi / "skills/ui-craft/SKILL.md").read_text().endswith("## Local Visual Section\n\nOverlay body.\n")
+    assert (pi / "prompts/ui-review.md").read_text().endswith("## Local Review Addendum\n\nOverlay note.\n")
+
+    # Switching back to --no-overlay --install restores public links and removes .rendered and overlay scripts.
+    run(root, env, "build.py", "--no-overlay", "--install")
+    assert (pi / "skills/ui-craft").resolve() == (root / "skills/ui-craft").resolve()
+    assert (pi / "prompts/ui-review.md").resolve() == (root / "pi/prompts/ui-review.md").resolve()
+    assert not (pi / ".rendered").exists()
+    assert not extra_script.exists()
+
+

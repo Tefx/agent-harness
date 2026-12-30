@@ -1070,4 +1070,85 @@ def test_tool_policy_expose_standalone_and_combined_preserves_omission_parity(tm
     }
 
 
+def test_overlay_persona_local_supplement_and_tool_policy_merge(tmp_path: Path) -> None:
+    repo = _write_fixture_repo(
+        tmp_path / "repo",
+        agents_yaml=(
+            "thinking: medium\n"
+            "agents:\n"
+            "  auditor:\n"
+            "    model: fast\n"
+            "    variant: surface\n"
+            "  writer:\n"
+            "    model: fast\n"
+        ),
+        personas={
+            "auditor.surface.md": (
+                "---\n"
+                "description: Read-only auditor.\n"
+                "can_spawn: false\n"
+                "tools:\n"
+                "  deny: [write, edit]\n"
+                "---\n"
+                "Base auditor prompt.\n"
+            ),
+            "writer.md": (
+                "---\n"
+                "description: Writer persona.\n"
+                "can_spawn: false\n"
+                "tools:\n"
+                "  allow: [read, write]\n"
+                "---\n"
+                "Base writer prompt.\n"
+            ),
+        },
+    )
+    overlay = tmp_path / "overlay"
+    (overlay / "agents").mkdir(parents=True)
+    (overlay / "agents.overlay.yaml").write_text(
+        "agents:\n"
+        "  auditor:\n"
+        "    tools:\n"
+        "      deny: [mcp__demo__mutate]\n"
+        "      expose: [mcp__demo__read_*]\n"
+    )
+    (overlay / "agents/auditor.surface.local.md").write_text("## Local Supplement\n\nExtra rule.\n")
+
+    cfg = module.load_configuration(repo, overlay)
+    assert cfg.active["auditor"].spec["prompt"] == "Base auditor prompt.\n\n## Local Supplement\n\nExtra rule."
+    assert cfg.active["auditor"].spec["tools"] == {
+        "allow": [],
+        "deny": ["edit", "mcp__demo__mutate", "write"],
+        "expose": ["mcp__demo__read_*"],
+    }
+
+    # Public build ignores overlay cleanly.
+    pub = module.load_configuration(repo, None)
+    assert pub.active["auditor"].spec["prompt"] == "Base auditor prompt."
+    assert pub.active["auditor"].spec["tools"] == {"allow": [], "deny": ["edit", "write"]}
+
+    # Fail closed on conflicting allow + deny across base and overlay.
+    (overlay / "agents.overlay.yaml").write_text("agents:\n  writer:\n    tools:\n      deny: [mcp__demo__x]\n")
+    with pytest.raises(ValueError, match="combine allow and deny"):
+        module.load_configuration(repo, overlay)
+
+    # Fail closed on frontmatter in .local.md.
+    (overlay / "agents.overlay.yaml").write_text("agents: {}\n")
+    (overlay / "agents/auditor.surface.local.md").write_text("---\ndescription: bad\n---\nBody\n")
+    with pytest.raises(ValueError, match="frontmatter"):
+        module.load_configuration(repo, overlay)
+
+    # Fail closed on orphan .local.md.
+    (overlay / "agents/auditor.surface.local.md").write_text("Valid\n")
+    (overlay / "agents/ghost.local.md").write_text("Orphan\n")
+    with pytest.raises(ValueError, match="Orphan persona supplement"):
+        module.load_configuration(repo, overlay)
+    (overlay / "agents/ghost.local.md").unlink()
+
+    # Fail closed on ambiguous full override + .local.md.
+    (overlay / "agents/auditor.surface.md").write_text("---\ndescription: x\ncan_spawn: false\ntools:\n  deny: [write]\n---\nBody\n")
+    with pytest.raises(ValueError, match="Ambiguous persona overlay"):
+        module.load_configuration(repo, overlay)
+
+
 

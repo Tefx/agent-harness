@@ -335,6 +335,34 @@ def _resolve_persona_file(root: Path, overlay: Path | None, name: str) -> Path:
     return root / "agents" / f"{name}.md"
 
 
+def _resolve_persona_local_file(overlay: Path | None, name: str) -> Path | None:
+    if overlay is None:
+        return None
+    local_path = overlay / "agents" / f"{name}.local.md"
+    if not local_path.exists():
+        return None
+    if local_path.is_symlink() or not local_path.is_file():
+        raise ValueError(f"Persona supplement must be a regular file: {local_path}")
+    if (overlay / "agents" / f"{name}.md").exists():
+        raise ValueError(f"Ambiguous persona overlay (both {name}.md and {name}.local.md): {overlay / 'agents'}")
+    return local_path
+
+
+def _merge_tool_policies(base_raw: Any, overlay_raw: Any, label: str) -> dict[str, list[str]]:
+    base_policy = _tool_policy(base_raw, label)
+    if overlay_raw is None:
+        return base_policy
+    extra_policy = _tool_policy(overlay_raw, f"{label} (overlay)")
+    if ("allow" in base_policy and "deny" in extra_policy) or ("deny" in base_policy and "allow" in extra_policy):
+        raise ValueError(f"{label} cannot combine allow and deny across base and overlay tool policies")
+    merged: dict[str, list[str]] = {}
+    for key in ("allow", "deny", "expose"):
+        combined = [*base_policy.get(key, []), *extra_policy.get(key, [])]
+        if combined:
+            merged[key] = list(dict.fromkeys(combined))
+    return merged
+
+
 def load_configuration(
     root: Path,
     overlay: Path | None,
@@ -358,9 +386,19 @@ def load_configuration(
     excluded: set[str] = set()
     thinking: dict[str, str] = {}
     tools: dict[str, dict[str, list[str]]] = {}
+    consumed_local_supplements: set[Path] = set()
     for persona_id, entry in agents.items():
         ident = _identifier(persona_id, "persona ID")
         config = _mapping(entry, ident)
+        allowed_keys = {"model", "variant", "thinking", "hosts", "tools"}
+        unknown_keys = set(config) - allowed_keys
+        if unknown_keys:
+            raise ValueError(f"{ident}: unsupported agent config keys: {sorted(unknown_keys)}")
+        variant = _identifier(config.get("variant", "default"), "variant")
+        name = ident if variant == "default" else f"{ident}.{variant}"
+        local_supplement = _resolve_persona_local_file(overlay, name)
+        if local_supplement is not None:
+            consumed_local_supplements.add(local_supplement)
         hosts = parse_hosts_filter(config.get("hosts"), ident)
         if not host_matches(hosts, host_id):
             excluded.add(ident)
@@ -374,8 +412,6 @@ def load_configuration(
             model_id = slot
         else:
             raise ValueError(f"Unknown model slot for {ident}: {slot!r}")
-        variant = _identifier(config.get("variant", "default"), "variant")
-        name = ident if variant == "default" else f"{ident}.{variant}"
         text = _resolve_persona_file(root, overlay, name).read_text()
         first, marker, remainder = text.partition("\n---\n")
         if not marker or not first.startswith("---\n"):
@@ -388,7 +424,14 @@ def load_configuration(
         prompt_body = remainder.strip()
         if not prompt_body:
             raise ValueError(f"{name}.md requires a non-empty prompt body")
-        policy = _tool_policy(frontmatter.get("tools"), name)
+        if local_supplement is not None:
+            extra_prompt = local_supplement.read_text(encoding="utf-8").strip()
+            if not extra_prompt or extra_prompt == "---" or extra_prompt.startswith(("---\n", "---\r\n")):
+                raise ValueError(
+                    f"{local_supplement} must contain non-empty markdown without YAML frontmatter"
+                )
+            prompt_body = f"{prompt_body}\n\n{extra_prompt}"
+        policy = _merge_tool_policies(frontmatter.get("tools"), config.get("tools"), name)
         persona_thinking = _level(config.get("thinking", default), ident)
         runtime_tools = pi_runtime_policy(policy)
         spec_tools: dict[str, list[str]] = {
@@ -408,6 +451,10 @@ def load_configuration(
         })
         thinking[ident] = persona_thinking
         tools[ident] = runtime_tools
+    if overlay is not None and (overlay / "agents").is_dir():
+        for orphan in sorted((overlay / "agents").glob("*.local.md")):
+            if orphan not in consumed_local_supplements:
+                raise ValueError(f"Orphan persona supplement does not match any configured agent stem: {orphan}")
     if not active:
         raise ValueError("Active personas must be non-empty after host filtering")
     external_ids: set[str] = set()
