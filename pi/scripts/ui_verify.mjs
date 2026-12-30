@@ -1510,19 +1510,94 @@ async function cmdTui(flags) {
 }
 
 // ---------------------------------------------------------------------------
-// CLI Entrypoint
+// CLI Help & Entrypoint
 // ---------------------------------------------------------------------------
-async function main() {
-  const [sub, ...rest] = process.argv.slice(2);
-  if (!sub || sub === "-h" || sub === "--help") {
-    console.log(
+const SUBCOMMAND_HELP = {
+  doctor:
+    "Usage: ui_verify.mjs doctor [--no-sandbox]\n" +
+    "  Check system Chrome/Chromium, playwright-core, WebGL2 profiles, and UI/CJK fonts.",
+  probe:
+    "Usage: ui_verify.mjs probe <url-or-file> [options]\n" +
+    "  --viewport <WxH[,WxH...]>     Viewport list (default: 1280x800)\n" +
+    "  --dpr <n>                     Device scale factor (default: 2)\n" +
+    "  --theme <light|dark>          Color scheme (default: light)\n" +
+    "  --gpu <auto|vulkan|swiftshader>  Linux WebGL2 backend (default: auto)\n" +
+    "  --no-sandbox                  Disable Chromium sandbox (or UI_VERIFY_NO_SANDBOX=1)\n" +
+    "  --wait-ms <ms>                Settle delay after load (default: 300)\n" +
+    "  --idle-ms <ms>                Animation/RAF sample window (default: 800)\n" +
+    "  --wait-selector <css>         Wait for selector before probing\n" +
+    "  --expect-visible <sel,...>    Require selectors visible in viewport\n" +
+    "  --toggle-selector <css>       Click selector and measure main-canvas reflow delta\n" +
+    "  --canvas-selector <css>       Check WebGL/2D canvas non-blank pixel liveness\n" +
+    "  --dblclick-selector <css>     Double-click selector and observe post-action state\n" +
+    "  --screenshot <path.png>       Save viewport PNG (suffixed _WxH when multi-viewport)\n" +
+    "  --full-page                   Capture full scrollable document height\n" +
+    "  --out-dir <dir>               Directory for --crop outputs\n" +
+    "  --crop <name:css>             Capture 1:1 element crop into --out-dir (repeatable)\n" +
+    "  --strict                      Exit 1 if any mechanical issue is detected",
+  compare:
+    "Usage: ui_verify.mjs compare --live <png> [--target <png>] [--baseline <png>] --out <sheet.png> [options]\n" +
+    "  --labels <a,b[,c]>            Custom panel headers\n" +
+    "  --crop <x,y,w,h>              Crop identical pixel box before stitching\n" +
+    "  --no-sandbox                  Disable Chromium sandbox",
+  filmstrip:
+    "Usage: ui_verify.mjs filmstrip <url-or-file> --out <strip.png> [options]\n" +
+    "  --click <css> | --action-js <expr>  Trigger interaction after t=0ms capture\n" +
+    "  --frames <2..12>              Number of frames (default: 6)\n" +
+    "  --interval-ms <ms>            Delay between frames (default: 120)\n" +
+    "  --viewport <WxH>              Viewport size (default: 1280x800)\n" +
+    "  --dpr <n>                     Device scale factor (default: 1)\n" +
+    "  --theme <light|dark>          Color scheme (default: light)\n" +
+    "  --wait-ms <ms>                Initial settle delay (default: 200)\n" +
+    "  --gpu <auto|vulkan|swiftshader>  Linux WebGL2 backend (default: auto)\n" +
+    "  --no-sandbox                  Disable Chromium sandbox",
+  tui:
+    "Usage: ui_verify.mjs tui --cmd \"<command>\" --out <tui.png> [options]\n" +
+    "  --cols <n>                    Terminal columns (default: 120)\n" +
+    "  --rows <n>                    Terminal rows (default: 36)\n" +
+    "  --theme <dark|light>          ANSI palette theme (default: dark)\n" +
+    "  --timeout-ms <ms>             PTY execution timeout (default: 5000)\n" +
+    "  --no-sandbox                  Disable Chromium sandbox",
+};
+
+async function printHelp(subcommand = null) {
+  const lines = [];
+  if (subcommand && SUBCOMMAND_HELP[subcommand]) {
+    lines.push(SUBCOMMAND_HELP[subcommand]);
+  } else {
+    lines.push(
       "Usage: ui_verify.mjs <doctor|probe|compare|filmstrip|tui> [args...]\n" +
         "  doctor     Check host browser, playwright-core, WebGL2 profiles, and UI/CJK fonts\n" +
         "  probe      Run DOM/style/hit-test/canvas/dynamic probes and capture screenshots\n" +
         "  compare    Build an aligned 2-way or 3-way side-by-side comparison PNG\n" +
         "  filmstrip  Capture sequential transition frames into a horizontal PNG strip\n" +
-        "  tui        Capture a real PTY CLI/TUI frame and render ANSI output to PNG",
+        "  tui        Capture a real PTY CLI/TUI frame and render ANSI output to PNG\n" +
+        "Run `ui_verify.mjs <subcommand> --help` for subcommand options.",
     );
+  }
+  const plugins = await loadUiVerifyPlugins();
+  for (const entry of plugins) {
+    if (typeof entry.plugin.help === "function") {
+      const extra = await entry.plugin.help(subcommand);
+      if (typeof extra === "string" && extra.trim()) {
+        lines.push("", extra.trimEnd());
+      }
+    }
+  }
+  console.log(lines.join("\n"));
+}
+
+async function main() {
+  const [sub, ...rest] = process.argv.slice(2);
+  if (!sub || sub === "-h" || sub === "--help") {
+    await printHelp(null);
+    process.exit(0);
+  }
+  if (!SUBCOMMAND_HELP[sub]) {
+    throw new Error(`Unknown subcommand: ${sub}`);
+  }
+  if (rest.includes("-h") || rest.includes("--help")) {
+    await printHelp(sub);
     process.exit(0);
   }
   const { positional, flags, multi } = parseFlags(rest);
@@ -1531,7 +1606,6 @@ async function main() {
   else if (sub === "compare") await cmdCompare(flags);
   else if (sub === "filmstrip") await cmdFilmstrip(positional, flags);
   else if (sub === "tui") await cmdTui(flags);
-  else throw new Error(`Unknown subcommand: ${sub}`);
 }
 
 main().catch((err) => {

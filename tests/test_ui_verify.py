@@ -404,6 +404,13 @@ def test_ui_verify_plugin_lifecycle_hooks_and_symlink_rejection(tmp_path: Path) 
     plugin_file = plugin_dir / "ui_verify.mockpub.mjs"
     plugin_file.write_text(
         """
+export function help(subcommand) {
+  if (!subcommand || subcommand === "probe" || subcommand === "tui") {
+    return "Plugin options (mockpub):\\n  --mock-publish <target>  Publish capture to mockpub";
+  }
+  return "";
+}
+
 export function prepare(subcommand, flags, defaults) {
   if (!flags["mock-publish"]) return null;
   if (flags["mock-publish"] === "BAD") {
@@ -448,6 +455,19 @@ export async function publish(session, payload) {
     (plugin_dir / "ui_verify.symlink.mjs").symlink_to(ext_plugin)
 
     env_with_plugins = {**os.environ, "UI_VERIFY_PLUGINS_DIR": str(plugin_dir)}
+
+    # 0) --help and <subcommand> --help exit 0 and surface plugin help without invoking symlinked plugins.
+    help_probe = subprocess.run(
+        ["node", str(SCRIPT), "probe", "--help"],
+        env=env_with_plugins,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert help_probe.returncode == 0, help_probe.stdout + help_probe.stderr
+    assert "--viewport" in help_probe.stdout
+    assert "--strict" in help_probe.stdout
+    assert "--mock-publish" in help_probe.stdout
 
     # 1) prepare() fails closed BEFORE launching Chromium.
     bad = subprocess.run(
