@@ -1,6 +1,6 @@
 # Testing Strategy
 
-This repository tests durable mechanical contracts, configuration invariants, and safety boundaries. Tests keep operator-chosen host preferences (`defaultModel`, `theme`, `trust.json`) and ordinary documentation phrasing flexible while intentionally pinning canonical structural contracts (the 21-role roster, 4 shared skills, 8 workflow prompt names, schema keys, prompt byte ceilings, and zero-leakage redlines).
+This repository tests durable mechanical contracts, configuration invariants, and safety boundaries. Tests keep operator-chosen host preferences (`defaultModel`, `theme`, `trust.json`) and ordinary documentation phrasing flexible while intentionally pinning canonical structural contracts (the 20-role roster, 4 shared skills, 8 workflow prompt names, schema keys, prompt byte ceilings, and zero-leakage redlines).
 
 ## Test Tiers & Coverage Boundaries
 

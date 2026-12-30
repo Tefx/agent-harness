@@ -37,7 +37,6 @@ SPAWNING_PERSONAS = frozenset(
         "devops-engineer",
         "embedded-firmware-engineer",
         "senior-engineer",
-        "principal-engineer",
     }
 )
 NON_SPAWNING_PERSONAS = frozenset(
@@ -135,7 +134,7 @@ def test_active_agents_reference_existing_models_and_variants() -> None:
     models = yaml.safe_load((ROOT / "models.yaml").read_text())
     agents = _active_agents()
 
-    assert len(agents) == 21
+    assert len(agents) == 20
     assert set(agents) == SPAWNING_PERSONAS | NON_SPAWNING_PERSONAS
     assert set(models) == {
         "default",

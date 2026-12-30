@@ -9,7 +9,7 @@ This repository is the public source of truth for reusable configuration across 
 - **Public Core**:
   - global instructions (`pi/AGENTS.md`, indexed by root `AGENTS.md`)
   - four shared on-demand skills (`skills/contract-and-simplicity`, `skills/dse-closure`, `skills/ui-craft` with `profiles/{web,apple-native,tui,agentic-ax}.md`, and `skills/system-rewrite`)
-  - 21 active persona contracts (`agents/*.md`), semantic capability slots (`models.yaml`), and persona routes (`agents.yaml`)
+  - 20 active persona contracts (`agents/*.md`), semantic capability slots (`models.yaml`), and persona routes (`agents.yaml`)
   - six Pi extensions (`required-skill-router`, `provider-resilience`, `reminder.ts`, `btw`, `latex-render`, and `sticky-reader` in `pi/extensions/`), eight workflow prompt commands (`pi/prompts/*.md`), three executable admission/validation/UI-verification scripts (`pi/scripts/`), and base Pi profile (`pi/profile/settings.base.json`, `pi/profile/models.base.json`)
   - canonical public MCP declaration (`mcp/servers.json` for `vectl` with `"exposure": "deferred"`)
   - Larva runtime configuration and transport maps (`pi/larva/config.json`, `pi/larva/model-map.json`, `pi/larva/model-map.openrouter.json`, plus generated `model-map.codex.json`)

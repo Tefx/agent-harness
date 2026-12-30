@@ -53,6 +53,7 @@ _RETIRED_PERSONAS = frozenset(
         "ios-developer",
         "python-senior",
         "rust-senior",
+        "principal-engineer",
         "resolution-arbiter",
     }
 )

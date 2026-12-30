@@ -1,4 +1,4 @@
-# Agent model & variant assignments (21 minimal-complete active personas)
+# Agent model & variant assignments (20 minimal-complete active personas)
 # References semantic slots from models.yaml, or full provider/model IDs.
 # Omitted agents use `default` from models.yaml and `default` variant.
 # Optional `variant` selects `agents/<id>.<variant>.md` (`default` -> `agents/<id>.md`).
@@ -39,7 +39,7 @@ agents:
     variant: causal-supervision
     thinking: high
 
-  # ── 4. Implementation & Operations (7) ──
+  # ── 4. Implementation & Operations (6) ──
   executor:
     model: fast
     thinking: high
@@ -60,10 +60,6 @@ agents:
     model: frontier
     variant: cross-stack-invariant
     thinking: high
-  principal-engineer:
-    model: frontier
-    variant: escalation
-    thinking: max
 
   # ── 5. Orthogonal Verification & Gate (7) ──
   pathway-auditor:

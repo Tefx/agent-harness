@@ -51,11 +51,11 @@ Decidable boundaries belong in executable code; open-world design trade-offs bel
 Long-running work degrades when static schemas bloat every request, builders grade their own code, or exploration noise accumulates in one window:
 
 - **Structured memory, clean subagents & lean tool exposure**: **Nunc** maintains persistent branch-local working-memory slots across compactions, **Larva** isolates implementation and adversarial verification in fresh subagents, **`tool_search`** discovers `"exposure": "deferred"` MCP tools (such as `vectl`) on demand instead of injecting full schemas on Turn 1, and **`codemode`** runs high-compression read-only reductions in a QuickJS sandbox.
-- **21 roles across 4 layers and 5 clusters**: Roles partition work by permission boundary, cognitive stance, model/thinking route, and output contract rather than corporate titles. In the chart below, `orchestrator` and `planner` denote `vectl-orchestrator` and `vectl-planner`, and card badges show each role's semantic capability slot from [`agents.yaml`](agents.yaml) (mapped to concrete provider models in [`models.yaml`](models.yaml)):
+- **20 roles across 4 layers and 5 clusters**: Roles partition work by permission boundary, cognitive stance, model/thinking route, and output contract rather than corporate titles. In the chart below, `orchestrator` and `planner` denote `vectl-orchestrator` and `vectl-planner`, and card badges show each role's semantic capability slot from [`agents.yaml`](agents.yaml) (mapped to concrete provider models in [`models.yaml`](models.yaml)):
   1. *General Coordination & System Governance (2)*: `general` for daily cross-domain coordination; `forgemaster` for governing roles, skills, commands, routing, and harness evolution.
   2. *Architecture, Science & Design (3)*: `software-architect` owns cross-module contracts, consulting read-only specialists (`structural-auditor`, `pathway-auditor`, `doc-reviewer`, `archimedes`, `uiux-designer`) for codebase/contract/scientific/UI analysis and reserving `general` for lightweight external primary-source documentation or license checks.
   3. *Planning & Orchestration (2)*: `vectl-orchestrator` owns plan claims, isolated worktrees, and Git integration; `vectl-planner` compiles settled obligations into conflict-free dependency DAGs.
-  4. *Engineering & Operations (7)*: `executor` plus four domain engineers (`software-engineer`, `frontend-engineer`, `devops-engineer`, `embedded-firmware-engineer`), backed by in-place technical escalation to `senior-engineer` and `principal-engineer`.
+  4. *Engineering & Operations (6)*: `executor` plus four domain engineers (`software-engineer`, `frontend-engineer`, `devops-engineer`, `embedded-firmware-engineer`), backed by in-place technical escalation to `senior-engineer`.
   5. *Independent Verification & Stage Gates (7)*: six non-spawning specialists (`pathway-auditor`, `structural-auditor`, `doc-reviewer`, `uiux-auditor`, `integration-verifier`, `blind-tester`) consolidated by `gate-reviewer`.
 
 ![Multi-Agent Organization Chart](docs/assets/agent-org-chart.png)
@@ -231,7 +231,7 @@ agent-harness/
 │   ├── larva/                 # Larva runtime settings and model-map profiles
 │   └── profile/               # Portable Pi settings and model definitions/overrides
 ├── skills/                    # 4 on-demand lenses (contract-and-simplicity, dse-closure, ui-craft, system-rewrite)
-├── agents/                    # 21 role contracts partitioned by stance and tool authority
+├── agents/                    # 20 role contracts partitioned by stance and tool authority
 ├── agents.yaml                # Role-to-slot, variant, and thinking-budget assignments
 ├── models.yaml                # Seven semantic model capability slots
 ├── mcp/servers.json           # Canonical Vectl MCP declaration (deferred exposure)
