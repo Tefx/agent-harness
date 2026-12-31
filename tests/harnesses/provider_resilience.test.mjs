@@ -60,7 +60,7 @@ function buildDefaultCompactionReadyBranch(leafId) {
         role: "assistant",
         provider: "google-vertex",
         api: "google-vertex",
-        model: "gemini-4-hydrogen",
+        model: "gemini-4-carbon",
         stopReason: "stop",
         content: [{ type: "text", text: retireChars }],
         timestamp: 2,
@@ -82,7 +82,7 @@ function buildDefaultCompactionReadyBranch(leafId) {
         role: "assistant",
         provider: "google-vertex",
         api: "google-vertex",
-        model: "gemini-4-hydrogen",
+        model: "gemini-4-carbon",
         stopReason: "stop",
         content: [{ type: "text", text: keepChars }],
         timestamp: 4,
@@ -146,7 +146,7 @@ function setupExtension({
       return state.mode;
     },
     get model() {
-      return customModel ?? { provider: "google-vertex", id: "gemini-4-hydrogen", contextWindow: state.contextWindow };
+      return customModel ?? { provider: "google-vertex", id: "gemini-4-carbon", contextWindow: state.contextWindow };
     },
     set model(val) {
       customModel = val;
@@ -652,12 +652,12 @@ test("google-vertex blocks leaked turn-boundary / Human: imitation in message_en
 
 test("provider-resilience preserves/backfills current-turn Gemini thoughtSignature in context without touching before_provider_request", async () => {
   const { emit, ctx } = setupExtension();
-  ctx.model = { api: "google-vertex", provider: "google-vertex", id: "gemini-4-hydrogen", contextWindow: 1_048_576 };
+  ctx.model = { api: "google-vertex", provider: "google-vertex", id: "gemini-4-carbon", contextWindow: 1_048_576 };
 
   // 0. before_provider_request must remain unhooked so Nunc payload admission never rejects it
   const payloadHookRes = await emit("before_provider_request", {
     type: "before_provider_request",
-    payload: { model: "gemini-4-hydrogen", contents: [] },
+    payload: { model: "gemini-4-carbon", contents: [] },
   });
   assert.equal(payloadHookRes, undefined);
 
@@ -680,21 +680,21 @@ test("provider-resilience preserves/backfills current-turn Gemini thoughtSignatu
   });
   assert.equal(newTurnAfterGpt, undefined);
 
-  // 2. Mid-turn switch from gemini-4-argon -> gemini-4-hydrogen preserves original thoughtSignature,
+  // 2. Mid-turn switch from Gemini Neon to Carbon preserves the original thoughtSignature,
   //    drops incompatible thinking/textSignature, and aligns model identity so pi-ai keeps signature.
-  const midTurnArgonToHydro = await emit("context", {
+  const midTurnNeonToCarbon = await emit("context", {
     messages: [
       { role: "user", content: [{ type: "text", text: "Run check" }] },
       {
         role: "assistant",
         provider: "google-vertex",
         api: "google-vertex",
-        model: "gemini-4-argon",
+        model: "gemini-4-neon",
         stopReason: "toolUse",
         content: [
-          { type: "thinking", thinking: "argon internal thought", thinkingSignature: "argon_think_sig" },
-          { type: "text", text: "Checking", textSignature: "argon_text_sig" },
-          { type: "toolCall", id: "tc_1", name: "ls", arguments: {}, thoughtSignature: "argon_fc_sig" },
+          { type: "thinking", thinking: "internal thought", thinkingSignature: "neon_think_sig" },
+          { type: "text", text: "Checking", textSignature: "neon_text_sig" },
+          { type: "toolCall", id: "tc_1", name: "ls", arguments: {}, thoughtSignature: "neon_fc_sig" },
           { type: "toolCall", id: "tc_2", name: "read", arguments: {} },
         ],
       },
@@ -702,24 +702,24 @@ test("provider-resilience preserves/backfills current-turn Gemini thoughtSignatu
       { role: "toolResult", toolCallId: "tc_2", toolName: "read", content: [{ type: "text", text: "hi" }] },
     ],
   });
-  assert.ok(midTurnArgonToHydro?.messages);
-  const adaptedArgon = midTurnArgonToHydro.messages[1];
-  assert.equal(adaptedArgon.model, "gemini-4-hydrogen");
-  assert.deepEqual(adaptedArgon.content, [
+  assert.ok(midTurnNeonToCarbon?.messages);
+  const adaptedNeon = midTurnNeonToCarbon.messages[1];
+  assert.equal(adaptedNeon.model, "gemini-4-carbon");
+  assert.deepEqual(adaptedNeon.content, [
     { type: "text", text: "Checking" },
-    { type: "toolCall", id: "tc_1", name: "ls", arguments: {}, thoughtSignature: "argon_fc_sig" },
+    { type: "toolCall", id: "tc_1", name: "ls", arguments: {}, thoughtSignature: "neon_fc_sig" },
     { type: "toolCall", id: "tc_2", name: "read", arguments: {} },
   ]);
 
-  // 3. Mid-turn switch from non-Google provider -> gemini-4-hydrogen backfills skip_thought_signature_validator
-  const midTurnGptToHydro = await emit("context", {
+  // 3. Mid-turn switch from a non-Google provider to Gemini Carbon backfills skip_thought_signature_validator
+  const midTurnGptToCarbon = await emit("context", {
     messages: [
       { role: "user", content: [{ type: "text", text: "Run check" }] },
       {
         role: "assistant",
         provider: "openai",
         api: "openai-responses",
-        model: "gpt-6.1-sol",
+        model: "gpt-6.2-sol",
         stopReason: "toolUse",
         content: [
           { type: "thinking", thinking: "", redacted: true, thinkingSignature: "enc" },
@@ -730,15 +730,15 @@ test("provider-resilience preserves/backfills current-turn Gemini thoughtSignatu
       { role: "toolResult", toolCallId: "tc_gpt_1", toolName: "bash", content: [{ type: "text", text: "ok" }] },
     ],
   });
-  assert.ok(midTurnGptToHydro?.messages);
-  assert.deepEqual(midTurnGptToHydro.messages[1].content, [
+  assert.ok(midTurnGptToCarbon?.messages);
+  assert.deepEqual(midTurnGptToCarbon.messages[1].content, [
     { type: "toolCall", id: "tc_gpt_1", name: "bash", arguments: {}, thoughtSignature: "skip_thought_signature_validator" },
     { type: "toolCall", id: "tc_gpt_2", name: "read", arguments: {} },
   ]);
 
   // 4. Non-Google target model leaves messages untouched
-  ctx.model = { api: "openai-responses", provider: "openai", id: "gpt-6.1-sol", contextWindow: 1_048_576 };
-  const nonGoogleRes = await emit("context", { messages: midTurnArgonToHydro.messages });
+  ctx.model = { api: "openai-responses", provider: "openai", id: "gpt-6.2-sol", contextWindow: 400_000 };
+  const nonGoogleRes = await emit("context", { messages: midTurnNeonToCarbon.messages });
   assert.equal(nonGoogleRes, undefined);
 });
 
@@ -1043,11 +1043,11 @@ test("MALFORMED_RESPONSE stop recovery, custom turn boundaries, and session_tree
         role: "assistant",
         provider: "google-vertex",
         api: "google-vertex",
-        model: "gemini-4-hydrogen",
+        model: "gemini-4-carbon",
         content: [{ type: "toolCall", id: "cur_tc", name: "read", arguments: { path: "b.ts" }, thoughtSignature: "SIG_CUR" }],
       },
     ],
-    { provider: "google-vertex", api: "google-vertex", id: "gemini-4-hydrogen" },
+    { provider: "google-vertex", api: "google-vertex", id: "gemini-4-carbon" },
   );
   // Pre-custom-boundary OpenAI message is untouched because `custom` starts the active turn
   assert.equal(prepared.changed, false);
@@ -1281,8 +1281,8 @@ test("discrete Google thinkingLevel adapter rewrites unnumbered Gemini Helium th
       max: null,
     },
   };
-  const hydrogenModel = {
-    id: "gemini-4-hydrogen",
+  const carbonModel = {
+    id: "gemini-4-carbon",
     api: "google-vertex",
     provider: "google-vertex",
     reasoning: true,
@@ -1295,7 +1295,7 @@ test("discrete Google thinkingLevel adapter rewrites unnumbered Gemini Helium th
   };
 
   assert.equal(needsDiscreteGoogleThinkingLevel(heliumModel), true);
-  assert.equal(needsDiscreteGoogleThinkingLevel(hydrogenModel), false);
+  assert.equal(needsDiscreteGoogleThinkingLevel(carbonModel), false);
   assert.equal(needsDiscreteGoogleThinkingLevel(flash25Model), false);
 
   for (const [effort, expectedLevel] of [
@@ -1343,7 +1343,7 @@ test("discrete Google thinkingLevel adapter rewrites unnumbered Gemini Helium th
 
   // Versioned Gemini 4 / 2.5 options pass through with exact reference identity
   const passthroughOpts = { reasoning: "high" };
-  assert.equal(adaptDiscreteGoogleThinkingOptions(hydrogenModel, passthroughOpts), passthroughOpts);
+  assert.equal(adaptDiscreteGoogleThinkingOptions(carbonModel, passthroughOpts), passthroughOpts);
 
   // Chained caller onPayload sees adapted thinkingLevel and preserves adaptation when returning undefined
   let seenByCaller = null;

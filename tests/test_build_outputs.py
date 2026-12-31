@@ -36,47 +36,61 @@ def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_
     settings = _json(output / "settings.base.merged.json")
     assert {"defaultProjectTrust", "enabledModels", "theme", "terminal"}.isdisjoint(settings)
     assert settings["nunc"]["model"] == "openai/gpt-6.1-terra:medium"
+    assert settings["nunc"]["models"] == [
+        "openai/gpt-6.1-terra:medium", "google-vertex/gemini-helium:low",
+        "openai/gpt-6.2-sol:low", "session:low",
+    ]
     assert settings["retry"]["maxRetries"] == 6
     assert settings["retry"]["baseDelayMs"] == 2000
     overrides = settings["compaction"]["modelOverrides"]
     for model_key, window, expected in (
         ("google-vertex/gemini-4-carbon", 1_048_576, 248_576),
-        ("google-vertex/gemini-4-hydrogen", 1_048_576, 248_576),
         ("google-vertex/gemini-4-neon", 1_048_576, 248_576),
         ("google-vertex/gemini-helium", 1_048_576, 248_576),
+        ("openrouter/google/gemini-4-carbon", 1_048_576, 248_576),
+        ("openrouter/google/gemini-4-neon", 1_048_576, 248_576),
         ("openrouter/google/gemini-helium", 1_048_576, 248_576),
-        ("openrouter/openai/gpt-6.1-sol", 1_050_000, 250_000),
-        ("openrouter/openai/gpt-6.2-astra", 1_050_000, 250_000),
         ("openrouter/openai/gpt-6.2-sol", 1_050_000, 250_000),
         ("openrouter/openai/gpt-6.3-astra", 1_050_000, 250_000),
+        ("openai/gpt-6.2-sol", 400_000, 256_000),
+        ("openai/gpt-6.3-astra", 400_000, 256_000),
+        ("openrouter/x-ai/grok-4.7", 500_000, 190_000),
     ):
         trigger = window - overrides[model_key]["reserveTokens"]
         assert trigger == expected < 262_784, (model_key, trigger)
-    assert {
-        model_key: window - overrides[model_key]["reserveTokens"]
-        for model_key, window in (
-            ("openai/gpt-6.1-sol", 272_000),
-            ("openai/gpt-6.2-astra", 400_000),
-            ("openai/gpt-6.2-sol", 400_000),
-            ("openai/gpt-6.3-astra", 400_000),
-            ("openrouter/x-ai/grok-4.7", 500_000),
-        )
-    } == {
-        "openai/gpt-6.1-sol": 240_000,
-        "openai/gpt-6.2-astra": 256_000,
-        "openai/gpt-6.2-sol": 256_000,
-        "openai/gpt-6.3-astra": 256_000,
-        "openrouter/x-ai/grok-4.7": 190_000,
-    }
     assert settings["packages"] == [
         "npm:pi-larva@^0.13.1", "npm:pi-nunc@^0.7.3",
     ]
     assert "larva" not in settings
-    assert _json(output / "models.json") == _json(root / "pi/profile/models.base.json")
-    vertex_helium = next(
-        m for m in _json(output / "models.json")["providers"]["google-vertex"]["models"]
-        if m["id"] == "gemini-helium"
-    )
+    models = _json(output / "models.json")
+    assert models == _json(root / "pi/profile/models.base.json")
+    providers = models["providers"]
+    retired_ids = {
+        "gpt-6.1-sol", "gpt-6.1-sol-healthcare", "gpt-6.2-astra", "gpt-6.2-astra-healthcare",
+        "gemini-4-argon", "gemini-4-hydrogen",
+    }
+    assert retired_ids.isdisjoint(key.rsplit("/", 1)[-1] for key in overrides)
+    for provider in providers.values():
+        keys = [*(model["id"] for model in provider.get("models", [])), *provider.get("modelOverrides", {})]
+        assert retired_ids.isdisjoint(key.rsplit("/", 1)[-1] for key in keys)
+
+    assert providers["openai"]["modelOverrides"]["gpt-6.2-sol"]["contextWindow"] == 400_000
+    assert "gpt-6.3-astra" in {model["id"] for model in providers["openai"]["models"]}
+    assert {"openai/gpt-6.3-astra", "openai/gpt-6.2-sol", "google/gemini-helium"} <= {
+        model["id"] for model in providers["openrouter"]["models"]
+    }
+    for key in ("google/gemini-4-carbon", "google/gemini-4-neon"):
+        assert providers["openrouter"]["modelOverrides"][key]["maxTokens"] == 65_536
+
+    larva = output / "larva"
+    direct_map = _json(larva / "model-map.json")
+    assert {"openai/gpt-6.3-astra", "openai/gpt-6.2-sol"} <= direct_map["models"].keys()
+    assert _json(larva / "model-map.codex.json") == direct_map
+    for profile in (direct_map, _json(larva / "model-map.openrouter.json")):
+        for key, target in profile["models"].items():
+            assert retired_ids.isdisjoint((key.rsplit("/", 1)[-1], target["model_id"].rsplit("/", 1)[-1]))
+
+    vertex_helium = next(m for m in providers["google-vertex"]["models"] if m["id"] == "gemini-helium")
     assert vertex_helium["compat"]["thinkingConfig"] == "level"
     assert vertex_helium["compat"]["requiresToolCallId"] is True
     mcp = _json(output / "mcp.json")["mcpServers"]

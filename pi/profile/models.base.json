@@ -87,46 +87,6 @@
           }
         },
         {
-          "id": "openai/gpt-6.2-astra",
-          "name": "OpenAI: GPT-6.2 Astra",
-          "api": "openai-completions",
-          "baseUrl": "https://openrouter.ai/api/v1",
-          "reasoning": true,
-          "thinkingLevelMap": {
-            "off": null,
-            "minimal": null,
-            "low": "low",
-            "medium": "medium",
-            "high": "high",
-            "xhigh": "xhigh",
-            "max": "max"
-          },
-          "input": ["text", "image"],
-          "cost": {
-            "input": 8,
-            "output": 40,
-            "cacheRead": 0.4,
-            "cacheWrite": 10,
-            "tiers": [
-              {
-                "inputTokensAbove": 272000,
-                "input": 16,
-                "output": 60,
-                "cacheRead": 0.8,
-                "cacheWrite": 20
-              }
-            ]
-          },
-          "contextWindow": 1050000,
-          "maxTokens": 128000,
-          "compat": {
-            "thinkingFormat": "openrouter",
-            "supportsStrictMode": true,
-            "sendSessionAffinityHeaders": true,
-            "supportsMidConvoSystemMessages": true
-          }
-        },
-        {
           "id": "openai/gpt-6.3-astra",
           "name": "OpenAI: GPT-6.3 Astra",
           "api": "openai-completions",
@@ -211,9 +171,6 @@
         "google/gemini-4-carbon": {
           "maxTokens": 65536
         },
-        "google/gemini-4-hydrogen": {
-          "maxTokens": 65536
-        },
         "google/gemini-4-neon": {
           "maxTokens": 65536
         }
@@ -278,9 +235,6 @@
         }
       ],
       "modelOverrides": {
-        "gpt-6.2-astra": {
-          "contextWindow": 400000
-        },
         "gpt-6.2-sol": {
           "contextWindow": 400000
         }

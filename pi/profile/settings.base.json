@@ -6,20 +6,11 @@
       "google-vertex/gemini-4-carbon": {
         "reserveTokens": 800000
       },
-      "google-vertex/gemini-4-hydrogen": {
-        "reserveTokens": 800000
-      },
       "google-vertex/gemini-4-neon": {
         "reserveTokens": 800000
       },
       "google-vertex/gemini-helium": {
         "reserveTokens": 800000
-      },
-      "openai/gpt-6.1-sol": {
-        "reserveTokens": 32000
-      },
-      "openai/gpt-6.2-astra": {
-        "reserveTokens": 144000
       },
       "openai/gpt-6.2-sol": {
         "reserveTokens": 144000
@@ -30,19 +21,10 @@
       "openrouter/google/gemini-4-carbon": {
         "reserveTokens": 800000
       },
-      "openrouter/google/gemini-4-hydrogen": {
-        "reserveTokens": 800000
-      },
       "openrouter/google/gemini-4-neon": {
         "reserveTokens": 800000
       },
       "openrouter/google/gemini-helium": {
-        "reserveTokens": 800000
-      },
-      "openrouter/openai/gpt-6.1-sol": {
-        "reserveTokens": 800000
-      },
-      "openrouter/openai/gpt-6.2-astra": {
         "reserveTokens": 800000
       },
       "openrouter/openai/gpt-6.2-sol": {
