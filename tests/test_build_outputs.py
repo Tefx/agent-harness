@@ -44,8 +44,8 @@ def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_
     assert settings["retry"]["baseDelayMs"] == 2000
     overrides = settings["compaction"]["modelOverrides"]
     for model_key, window, expected in (
-        ("google-vertex/gemini-4-carbon", 1_048_576, 248_576),
-        ("google-vertex/gemini-4-neon", 1_048_576, 248_576),
+        ("google-vertex/gemini-4-carbon", 1_048_576, 368_576),
+        ("google-vertex/gemini-4-neon", 1_048_576, 368_576),
         ("google-vertex/gemini-helium", 1_048_576, 248_576),
         ("openrouter/google/gemini-4-carbon", 1_048_576, 248_576),
         ("openrouter/google/gemini-4-neon", 1_048_576, 248_576),
@@ -57,7 +57,7 @@ def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_
         ("openrouter/x-ai/grok-4.7", 500_000, 190_000),
     ):
         trigger = window - overrides[model_key]["reserveTokens"]
-        assert trigger == expected < 262_784, (model_key, trigger)
+        assert trigger == expected < 490_784, (model_key, trigger)
     assert settings["packages"] == [
         "npm:pi-larva@^0.13.1", "npm:pi-nunc@^0.7.3",
     ]
@@ -74,6 +74,7 @@ def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_
         keys = [*(model["id"] for model in provider.get("models", [])), *provider.get("modelOverrides", {})]
         assert retired_ids.isdisjoint(key.rsplit("/", 1)[-1] for key in keys)
 
+    assert providers["openai"]["modelOverrides"]["gpt-6.1-terra"]["contextWindow"] == 500_000
     assert providers["openai"]["modelOverrides"]["gpt-6.2-sol"]["contextWindow"] == 400_000
     assert "gpt-6.3-astra" in {model["id"] for model in providers["openai"]["models"]}
     assert {"openai/gpt-6.3-astra", "openai/gpt-6.2-sol", "google/gemini-helium"} <= {

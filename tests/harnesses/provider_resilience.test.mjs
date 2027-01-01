@@ -23,9 +23,10 @@ const { isContextOverflow, isRetryableAssistantError } = await jiti.import("@ear
 const mod = await jiti.import(fileURLToPath(new URL("../../pi/extensions/provider-resilience/index.ts", import.meta.url)));
 const {
   default: providerResilienceExtension,
+  BASE_IDLE_COMPACT_THRESHOLD_TOKENS,
+  EXPANDED_HARD_TRIGGER_MIN_TOKENS,
+  EXPANDED_IDLE_COMPACT_THRESHOLD_TOKENS,
   IDLE_COMPACT_MIN_RETIRE_TOKENS,
-  LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS,
-  MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS,
   inspectIdleCompactionReadiness,
   isLarvaSubagentProcess,
   resolveEffectiveContextLeafId,
@@ -194,8 +195,39 @@ test("helper parsing distinguishes empty/thinking-only content and resolves wind
   assert.equal(isLarvaSubagentProcess({ LARVA_PI_LAUNCHED: "1" }), true);
   assert.equal(isLarvaSubagentProcess({ LARVA_PI_SUBAGENT_DEPTH: "1" }), true);
 
-  assert.equal(resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 1_048_576 } }), LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS);
-  assert.equal(resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 400_000 } }), MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS);
+  assert.equal(resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 1_048_576 } }), BASE_IDLE_COMPACT_THRESHOLD_TOKENS);
+  assert.equal(
+    resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 1_048_576 } }, { reserveTokens: 680_000 }),
+    EXPANDED_IDLE_COMPACT_THRESHOLD_TOKENS,
+  );
+  assert.equal(
+    resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 512_000 } }, { reserveTokens: 128_000 }),
+    EXPANDED_IDLE_COMPACT_THRESHOLD_TOKENS,
+  );
+  assert.equal(
+    resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 1_048_576 } }, { reserveTokens: 800_000 }),
+    BASE_IDLE_COMPACT_THRESHOLD_TOKENS,
+  );
+  assert.equal(
+    resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 400_000 } }, { reserveTokens: 144_000 }),
+    BASE_IDLE_COMPACT_THRESHOLD_TOKENS,
+  );
+  assert.equal(
+    resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 500_000 } }, { reserveTokens: 310_000 }),
+    BASE_IDLE_COMPACT_THRESHOLD_TOKENS,
+  );
+  assert.equal(
+    resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 400_000 } }, { reserveTokens: 400_000 - EXPANDED_HARD_TRIGGER_MIN_TOKENS }),
+    EXPANDED_IDLE_COMPACT_THRESHOLD_TOKENS,
+  );
+  assert.equal(
+    resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 400_000 } }, { reserveTokens: 400_000 - EXPANDED_HARD_TRIGGER_MIN_TOKENS + 1 }),
+    BASE_IDLE_COMPACT_THRESHOLD_TOKENS,
+  );
+  assert.equal(
+    resolveIdleCompactThresholdTokens({ mode: "tui", model: { contextWindow: 400_000 } }, { reserveTokens: 400_000 }),
+    null,
+  );
   assert.equal(resolveIdleCompactThresholdTokens({ mode: "rpc", model: { contextWindow: 1_048_576 } }), null);
 });
 
@@ -367,10 +399,13 @@ test("google-vertex MALFORMED_FUNCTION_CALL and MALFORMED_RESPONSE retry up to M
   );
 });
 
-test("agent_settled compacts interactive TUI sessions by model contextWindow, skips Larva subagents and non-TUI modes, and enforces leaf/cooldown/in-flight guards", async () => {
+test("agent_settled compacts interactive TUI sessions by effective hard trigger, skips Larva subagents and non-TUI modes, and enforces leaf/cooldown/in-flight guards", async () => {
   const { emit, state, compactCalls } = setupExtension({
-    tokens: LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS + 1,
+    tokens: EXPANDED_IDLE_COMPACT_THRESHOLD_TOKENS + 1,
     contextWindow: 1_048_576,
+    options: {
+      getCompactionSettings: () => ({ enabled: true, reserveTokens: 680_000, keepRecentTokens: 20_000 }),
+    },
   });
 
   // Larva subagent child processes must never run proactive idle compaction
@@ -489,37 +524,92 @@ test("a deferred Larva settle cannot cross session, leaf or lifecycle boundaries
   }
 });
 
-test("agent_settled applies 200K idle threshold across 400K-window GPT and 1M-window Gemini models across all interactive personas", async () => {
-  assert.equal(MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS, 200_000);
-  assert.equal(LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS, 200_000);
-  // 400K-window model (`openai/gpt-6.2-sol` / `astra`)
-  const gpt = setupExtension({
+test("agent_settled tiers idle threshold by effective hard trigger (260K when >= 350K, 200K otherwise) without disk reads at <= 200K", async () => {
+  assert.equal(BASE_IDLE_COMPACT_THRESHOLD_TOKENS, 200_000);
+  assert.equal(EXPANDED_IDLE_COMPACT_THRESHOLD_TOKENS, 260_000);
+  assert.equal(EXPANDED_HARD_TRIGGER_MIN_TOKENS, 350_000);
+
+  // 1. Standard hard trigger (< 350K): 400K Astra (`reserveTokens: 144K` -> 256K hard trigger) uses 200K idle line
+  //    and skips getCompactionSettings completely while tokens <= 200K.
+  let settingsCalls = 0;
+  const astra = setupExtension({
     contextWindow: 400_000,
-    tokens: MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS,
+    tokens: BASE_IDLE_COMPACT_THRESHOLD_TOKENS,
+    options: {
+      getCompactionSettings: () => {
+        settingsCalls += 1;
+        return { enabled: true, reserveTokens: 144_000, keepRecentTokens: 20_000 };
+      },
+    },
   });
-  await gpt.emit("agent_settled", { aborted: false });
+  await astra.emit("agent_settled", { aborted: false });
   await new Promise((r) => setTimeout(r, 80));
-  assert.equal(gpt.compactCalls.length, 0);
+  assert.equal(astra.compactCalls.length, 0);
+  assert.equal(settingsCalls, 0);
 
-  gpt.state.tokens = MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS + 1;
-  await gpt.emit("agent_settled", { aborted: false });
+  astra.state.tokens = BASE_IDLE_COMPACT_THRESHOLD_TOKENS + 1;
+  await astra.emit("agent_settled", { aborted: false });
   await new Promise((r) => setTimeout(r, 80));
-  assert.equal(gpt.compactCalls.length, 1);
+  assert.equal(astra.compactCalls.length, 1);
+  assert.equal(settingsCalls, 1);
 
-  // 1M-window model (`gemini-4-*` / `gemini-helium`) stays idle at 200,000 and compacts strictly above 200,000
-  // (below the 248,576 Pi hard trigger so proactive idle compaction remains reachable before Nunc's 262,784 extraction limit)
-  const large = setupExtension({
-    contextWindow: 1_050_000,
-    tokens: LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS,
+  // 2. Nominal 1M window with standard 248.5K hard trigger (`gemini-helium`, `reserveTokens: 800K`) stays at 200K
+  const helium = setupExtension({
+    contextWindow: 1_048_576,
+    tokens: BASE_IDLE_COMPACT_THRESHOLD_TOKENS + 1,
+    options: {
+      getCompactionSettings: () => ({ enabled: true, reserveTokens: 800_000, keepRecentTokens: 20_000 }),
+    },
   });
-  await large.emit("agent_settled", { aborted: false });
+  await helium.emit("agent_settled", { aborted: false });
   await new Promise((r) => setTimeout(r, 80));
-  assert.equal(large.compactCalls.length, 0);
+  assert.equal(helium.compactCalls.length, 1);
 
-  large.state.tokens = LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS + 1;
-  await large.emit("agent_settled", { aborted: false });
+  // 3. Expanded 1M Vertex Gemini (`gemini-4-neon`/`carbon`, `reserveTokens: 680K` -> 368.5K hard trigger) uses 260K
+  const neon = setupExtension({
+    contextWindow: 1_048_576,
+    tokens: EXPANDED_IDLE_COMPACT_THRESHOLD_TOKENS,
+    options: {
+      getCompactionSettings: () => ({ enabled: true, reserveTokens: 680_000, keepRecentTokens: 20_000 }),
+    },
+  });
+  await neon.emit("agent_settled", { aborted: false });
   await new Promise((r) => setTimeout(r, 80));
-  assert.equal(large.compactCalls.length, 1);
+  assert.equal(neon.compactCalls.length, 0);
+
+  neon.state.tokens = EXPANDED_IDLE_COMPACT_THRESHOLD_TOKENS + 1;
+  await neon.emit("agent_settled", { aborted: false });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(neon.compactCalls.length, 1);
+
+  // 4. Expanded 512K model (`reserveTokens: 128K` -> 384K hard trigger >= 350K) uses 260K
+  const expandedMid = setupExtension({
+    contextWindow: 512_000,
+    tokens: EXPANDED_IDLE_COMPACT_THRESHOLD_TOKENS,
+    options: {
+      getCompactionSettings: () => ({ enabled: true, reserveTokens: 128_000, keepRecentTokens: 20_000 }),
+    },
+  });
+  await expandedMid.emit("agent_settled", { aborted: false });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(expandedMid.compactCalls.length, 0);
+
+  expandedMid.state.tokens = EXPANDED_IDLE_COMPACT_THRESHOLD_TOKENS + 1;
+  await expandedMid.emit("agent_settled", { aborted: false });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(expandedMid.compactCalls.length, 1);
+
+  // 5. Invalid reserveTokens >= contextWindow fails closed without compacting
+  const invalid = setupExtension({
+    contextWindow: 400_000,
+    tokens: 300_000,
+    options: {
+      getCompactionSettings: () => ({ enabled: true, reserveTokens: 450_000, keepRecentTokens: 20_000 }),
+    },
+  });
+  await invalid.emit("agent_settled", { aborted: false });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(invalid.compactCalls.length, 0);
 });
 
 test("google-vertex blocks leaked turn-boundary / Human: imitation in message_end (retry then strip) and scrubs context", async () => {
@@ -1086,7 +1176,7 @@ test("idle compaction ignores non-context usage/label/session_info leaf advances
   const { emit, state, compactCalls } = setupExtension({
     leafId: "msg-1",
     entries,
-    tokens: LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS + 50_000,
+    tokens: EXPANDED_IDLE_COMPACT_THRESHOLD_TOKENS + 50_000,
     contextWindow: 1_048_576,
     options: {
       idleSettleDelayMs: 15,

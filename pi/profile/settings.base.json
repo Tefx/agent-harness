@@ -4,10 +4,10 @@
     "enabled": true,
     "modelOverrides": {
       "google-vertex/gemini-4-carbon": {
-        "reserveTokens": 800000
+        "reserveTokens": 680000
       },
       "google-vertex/gemini-4-neon": {
-        "reserveTokens": 800000
+        "reserveTokens": 680000
       },
       "google-vertex/gemini-helium": {
         "reserveTokens": 800000

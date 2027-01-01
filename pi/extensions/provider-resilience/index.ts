@@ -24,9 +24,9 @@ import {
   type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 
-export const LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS = 200_000;
-export const MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS = 200_000;
-export const LARGE_WINDOW_MIN_CONTEXT_TOKENS = 800_000;
+export const BASE_IDLE_COMPACT_THRESHOLD_TOKENS = 200_000;
+export const EXPANDED_IDLE_COMPACT_THRESHOLD_TOKENS = 260_000;
+export const EXPANDED_HARD_TRIGGER_MIN_TOKENS = 350_000;
 export const IDLE_COMPACT_MIN_RETIRE_TOKENS = 40_000;
 export const IDLE_COMPACT_COOLDOWN_MS = 60_000;
 export const IDLE_SETTLE_DELAY_MS = 50;
@@ -547,15 +547,24 @@ export function resolveEffectiveContextLeafId(sessionManager: SessionLeafLookup)
 
 export function resolveIdleCompactThresholdTokens(
   ctx: Pick<ExtensionContext, "model"> & { mode?: unknown },
+  compactionSettings?: Pick<CompactionSettings, "reserveTokens"> | null,
 ): number | null {
   if (ctx.mode !== undefined && ctx.mode !== "tui") return null;
   const contextWindow = ctx.model?.contextWindow;
   if (typeof contextWindow !== "number" || !Number.isFinite(contextWindow) || contextWindow <= 0) {
     return null;
   }
-  return contextWindow >= LARGE_WINDOW_MIN_CONTEXT_TOKENS
-    ? LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS
-    : MEDIUM_WINDOW_COMPACT_THRESHOLD_TOKENS;
+  const reserveTokens = compactionSettings?.reserveTokens;
+  if (typeof reserveTokens === "number" && Number.isFinite(reserveTokens)) {
+    const hardTrigger = contextWindow - reserveTokens;
+    if (hardTrigger <= 0) return null;
+    // Models whose Pi hard trigger is below BASE_IDLE_COMPACT_THRESHOLD_TOKENS (e.g. 190K)
+    // compact via Pi's native hard trigger first; idle compaction stays at the 200K floor.
+    return hardTrigger >= EXPANDED_HARD_TRIGGER_MIN_TOKENS
+      ? EXPANDED_IDLE_COMPACT_THRESHOLD_TOKENS
+      : BASE_IDLE_COMPACT_THRESHOLD_TOKENS;
+  }
+  return BASE_IDLE_COMPACT_THRESHOLD_TOKENS;
 }
 
 export type IdleCompactionReadiness = {
@@ -1097,16 +1106,18 @@ export default function providerResilienceExtension(
       }
       if (!state && isLarvaSubagentProcess(env)) return;
       if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
-      const thresholdTokens = resolveIdleCompactThresholdTokens(ctx);
-      if (thresholdTokens === null) return;
+      const baseThresholdTokens = resolveIdleCompactThresholdTokens(ctx);
+      if (baseThresholdTokens === null) return;
 
       const tokens = ctx.getContextUsage()?.tokens ?? 0;
-      if (tokens <= thresholdTokens) return;
+      if (tokens <= baseThresholdTokens) return;
       if (currentContextLeafId === lastCompactLeafId) return;
       if (typeof ctx.sessionManager.getBranch !== "function") return;
 
       const compactionSettings = getCompactionSettings(ctx);
       if (!compactionSettings || !compactionSettings.enabled) return;
+      const thresholdTokens = resolveIdleCompactThresholdTokens(ctx, compactionSettings);
+      if (thresholdTokens === null || tokens <= thresholdTokens) return;
       const readiness = inspectIdleCompactionReadiness(
         ctx.sessionManager.getBranch(),
         compactionSettings,
