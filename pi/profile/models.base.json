@@ -239,7 +239,7 @@
           "contextWindow": 500000
         },
         "gpt-6.2-sol": {
-          "contextWindow": 400000
+          "contextWindow": 512000
         }
       }
     }

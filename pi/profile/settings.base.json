@@ -13,7 +13,7 @@
         "reserveTokens": 800000
       },
       "openai/gpt-6.2-sol": {
-        "reserveTokens": 144000
+        "reserveTokens": 128000
       },
       "openai/gpt-6.3-astra": {
         "reserveTokens": 144000

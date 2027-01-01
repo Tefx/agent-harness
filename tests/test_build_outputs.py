@@ -52,7 +52,7 @@ def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_
         ("openrouter/google/gemini-helium", 1_048_576, 248_576),
         ("openrouter/openai/gpt-6.2-sol", 1_050_000, 250_000),
         ("openrouter/openai/gpt-6.3-astra", 1_050_000, 250_000),
-        ("openai/gpt-6.2-sol", 400_000, 256_000),
+        ("openai/gpt-6.2-sol", 512_000, 384_000),
         ("openai/gpt-6.3-astra", 400_000, 256_000),
         ("openrouter/x-ai/grok-4.7", 500_000, 190_000),
     ):
@@ -75,7 +75,7 @@ def test_public_build_only_renders_core_profile_and_isolated_admission(isolated_
         assert retired_ids.isdisjoint(key.rsplit("/", 1)[-1] for key in keys)
 
     assert providers["openai"]["modelOverrides"]["gpt-6.1-terra"]["contextWindow"] == 500_000
-    assert providers["openai"]["modelOverrides"]["gpt-6.2-sol"]["contextWindow"] == 400_000
+    assert providers["openai"]["modelOverrides"]["gpt-6.2-sol"]["contextWindow"] == 512_000
     assert "gpt-6.3-astra" in {model["id"] for model in providers["openai"]["models"]}
     assert {"openai/gpt-6.3-astra", "openai/gpt-6.2-sol", "google/gemini-helium"} <= {
         model["id"] for model in providers["openrouter"]["models"]
