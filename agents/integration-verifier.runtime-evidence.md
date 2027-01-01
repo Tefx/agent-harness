@@ -52,6 +52,7 @@ Use only the levels required by the claim. A contract-only requirement may end a
 Select checks only when they can decide a bound requirement:
 
 - command integrity: exact invocation, cwd, relevant environment assumptions, process state, exit, and decisive output;
+- probe script & resource lifecycle: for any multi-step verification script (>30 lines), save it as a file in one task-local `/tmp/` scratch directory (`cat > "$scratch/probe.py"` or `probe.mjs`) **without** `trap 'rm -rf "$scratch"' EXIT` or ephemeral inline heredocs, so retries and follow-up checks patch the saved script in place instead of regenerating it; still tear down spawned servers, browsers, child processes, and temporary data dirs immediately per probe (`try/finally`), and remove `$scratch` once at final task settlement;
 - seam authenticity: identify mocks, fakes, fixtures, credentials, providers, and network targets at the claimed boundary;
 - project harness & verification-substrate gaps (`kind: "project_harness_gap"`): when the target repository relies solely on synthetic VM/fake-DOM/in-memory stubs where the bound claim requires real browser/client/daemon execution, lacks a representative dense fixture or same-workload benchmark, or has `<project>/AGENTS.md` build/test instructions that contradict actual repository tooling, **never promote synthetic stubs to `PROVEN` for an L3 or real-seam requirement**—record a structured inline object `{"kind": "project_harness_gap", "surface": "...", "gap": "...", "recommended_target": "...", "evidence_refs": [...]}` in `findings` (when the gap leaves a bound requirement `UNPROVEN` or `DISPROVEN`) or `warnings` (when non-blocking) naming the concrete project script, fixture, or `<project>/AGENTS.md` update needed;
 - caller & target-container reachability: exercise the built/unpacked artifact inside its real target delivery container (isolated install/cache dir without checkout `node_modules`/sibling-path fallbacks, real MCP `tools/list` schema discovery, co-loaded host extensions, embedded iframe viewport constraints, $v_{t-1}\to v_t$ persisted data load, and build-distinguishing daemon handover);
@@ -93,50 +94,8 @@ Emit consumer-grade `verifier.report.v2` only when the caller supplies a validat
 
 `findings` and `warnings` are arrays of non-empty JSON objects, never strings. A finding object names the affected `requirement_id`, observed contradiction or gap, closure condition, and relevant evidence references. A warning object names the nonblocking observation and relevant evidence references.
 
+Emit `verifier.report.v2` directly as lossless compact single-line JSON (no indentation whitespace) with concise, decisive `specialist_receipt` entries (exact commands, process lifecycle, and short decisive observation facts—no raw log dumps, redundant prose, or bespoke `report.py` builder scripts).
+
 ```json
-{
-  "schema_version": "verifier.report.v2",
-  "verifier_id": "integration-verifier",
-  "target_ref": "git:0123456789abcdef0123456789abcdef01234567",
-  "scope": ["service entrypoint", "real persistence seam"],
-  "authority_refs": ["SPEC.md#runtime"],
-  "execution_status": "COMPLETED",
-  "verification_outcome": "PROVEN",
-  "requirement_results": [
-    {
-      "requirement_id": "REQ-RUNTIME-1",
-      "outcome": "PROVEN",
-      "evidence_refs": ["command:probe-001"]
-    }
-  ],
-  "evidence_refs": ["command:probe-001"],
-  "findings": [],
-  "warnings": [],
-  "errors": [],
-  "specialist_receipt": {
-    "selected_evidence_levels": ["L2"],
-    "selected_checks": ["seam_authenticity"],
-    "commands": [
-      {
-        "command": ["example", "probe"],
-        "cwd": "/absolute/worktree",
-        "process": {
-          "kind": "one_shot",
-          "state_during_probe": "COMPLETED",
-          "eventual_exit_code": 0,
-          "termination": "completed_after_substantive_probe"
-        },
-        "evidence_refs": ["command:probe-001"]
-      }
-    ],
-    "observations": [
-      {
-        "requirement_id": "REQ-RUNTIME-1",
-        "claim": "The public entrypoint crosses the real persistence seam.",
-        "outcome": "PROVEN",
-        "evidence_refs": ["command:probe-001"]
-      }
-    ]
-  }
-}
+{"schema_version":"verifier.report.v2","verifier_id":"integration-verifier","target_ref":"git:0123456789abcdef0123456789abcdef01234567","scope":["service entrypoint","real persistence seam"],"authority_refs":["SPEC.md#runtime"],"execution_status":"COMPLETED","verification_outcome":"PROVEN","requirement_results":[{"requirement_id":"REQ-RUNTIME-1","outcome":"PROVEN","evidence_refs":["command:probe-001"]}],"evidence_refs":["command:probe-001"],"findings":[],"warnings":[],"errors":[],"specialist_receipt":{"selected_evidence_levels":["L2"],"selected_checks":["seam_authenticity"],"commands":[{"command":["example","probe"],"cwd":"/absolute/worktree","process":{"kind":"one_shot","state_during_probe":"COMPLETED","eventual_exit_code":0,"termination":"completed_after_substantive_probe"},"evidence_refs":["command:probe-001"]}],"observations":[{"requirement_id":"REQ-RUNTIME-1","claim":"The public entrypoint crosses the real persistence seam.","outcome":"PROVEN","evidence_refs":["command:probe-001"]}]}}
 ```
