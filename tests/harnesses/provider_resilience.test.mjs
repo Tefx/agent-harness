@@ -31,6 +31,7 @@ const {
   isLarvaSubagentProcess,
   resolveEffectiveContextLeafId,
   resolveIdleCompactThresholdTokens,
+  MAX_SILENT_LENGTH_RETRIES,
   MAX_SILENT_STOP_RETRIES,
   MAX_VERTEX_MALFORMED_RETRIES,
   adaptDiscreteGoogleThinkingOptions,
@@ -938,8 +939,10 @@ test("google-vertex silently strips trailing ]# suffixes without error retry, an
   assert.equal(malformedWithCompleteText.message.stopReason, "stop");
   assert.equal(malformedWithCompleteText.message.errorMessage, undefined);
 
-  // 2. Empty length stop (thinking consumed all output tokens, text=0) converts to retryable server_error
-  //    WITHOUT implicitly mutating the user's selected thinkingLevel
+  // 2. Empty length stop (max output ceiling reached before completing text/tool calls) retries at most
+  //    MAX_SILENT_LENGTH_RETRIES (1) and fails fast with actionable guidance WITHOUT mutating thinkingLevel;
+  //    transient empty "stop" still retains MAX_SILENT_STOP_RETRIES (2).
+  assert.equal(MAX_SILENT_LENGTH_RETRIES, 1);
   state.thinkingLevel = "high";
   const emptyLengthMsg = {
     role: "assistant",
@@ -951,11 +954,15 @@ test("google-vertex silently strips trailing ]# suffixes without error retry, an
   const retry1 = await emit("message_end", { message: { ...emptyLengthMsg } });
   assert.equal(retry1?.message.stopReason, "error");
   assert.equal(isRetryableAssistantError(retry1.message), true);
+  assert.match(retry1.message.errorMessage, /attempt 1\/1/);
   assert.equal(state.thinkingLevel, "high");
 
-  const retry2 = await emit("message_end", { message: { ...emptyLengthMsg } });
-  assert.equal(retry2?.message.stopReason, "error");
-  assert.equal(isRetryableAssistantError(retry2.message), true);
+  const exhaustedLength = await emit("message_end", { message: { ...emptyLengthMsg } });
+  assert.equal(exhaustedLength?.message.stopReason, "error");
+  assert.equal(isRetryableAssistantError(exhaustedLength.message), false);
+  assert.equal(isContextOverflow(exhaustedLength.message, 1_048_576), false);
+  assert.match(exhaustedLength.message.errorMessage, /split large writes into modular files or targeted edits/);
+  assert.match(exhaustedLength.message.errorMessage, /after 1 retry/);
   assert.equal(state.thinkingLevel, "high");
 
   const successAfterRetry = await emit("message_end", {
@@ -968,6 +975,23 @@ test("google-vertex silently strips trailing ]# suffixes without error retry, an
   });
   assert.equal(successAfterRetry, undefined);
   assert.equal(state.thinkingLevel, "high");
+
+  // Transient stopReason=stop still retains MAX_SILENT_STOP_RETRIES (2) after counter reset.
+  const emptyStopMsg = {
+    role: "assistant",
+    provider: "google-vertex",
+    stopReason: "stop",
+    content: [{ type: "thinking", thinking: "brief thought" }],
+  };
+  const stopRetry1 = await emit("message_end", { message: { ...emptyStopMsg } });
+  assert.equal(isRetryableAssistantError(stopRetry1.message), true);
+  assert.match(stopRetry1.message.errorMessage, /attempt 1\/2/);
+  const stopRetry2 = await emit("message_end", { message: { ...emptyStopMsg } });
+  assert.equal(isRetryableAssistantError(stopRetry2.message), true);
+  assert.match(stopRetry2.message.errorMessage, /attempt 2\/2/);
+  const stopExhausted = await emit("message_end", { message: { ...emptyStopMsg } });
+  assert.equal(isRetryableAssistantError(stopExhausted.message), false);
+  assert.match(stopExhausted.message.errorMessage, /after 2 retries/);
 });
 
 test("google-vertex strips Japanese/multilingual Wed/ユーザー:/Assistant:/thought leak and triggers retry before fallback", async () => {
@@ -1058,20 +1082,31 @@ test("marker-free dedup requires exact whole-block equality", () => {
 test("Pi's intermediate agent_end preserves the retry budget until settlement without mutating thinkingLevel", async () => {
   const { emit, state } = setupExtension();
   state.thinkingLevel = "high";
-  const message = { role: "assistant", provider: "google-vertex", stopReason: "length", content: [] };
-  const first = await emit("message_end", { message });
-  assert.match(first.message.errorMessage, /attempt 1\//);
+  const stopMsg = { role: "assistant", provider: "google-vertex", stopReason: "stop", content: [] };
+  const first = await emit("message_end", { message: stopMsg });
+  assert.match(first.message.errorMessage, /attempt 1\/2/);
   await emit("agent_end", { messages: [first.message] });
   assert.equal(state.thinkingLevel, "high");
-  const second = await emit("message_end", { message });
-  assert.match(second.message.errorMessage, /attempt 2\//);
+  const second = await emit("message_end", { message: stopMsg });
+  assert.match(second.message.errorMessage, /attempt 2\/2/);
   assert.equal(state.thinkingLevel, "high");
   await emit("agent_end", { messages: [second.message] });
-  const exhausted = await emit("message_end", { message });
+  const exhausted = await emit("message_end", { message: stopMsg });
   assert.match(exhausted.message.errorMessage, /after 2 retries/);
   assert.equal(state.thinkingLevel, "high");
   await emit("agent_settled", { aborted: false });
   assert.equal(state.thinkingLevel, "high");
+
+  // And stopReason=length exhausts after MAX_SILENT_LENGTH_RETRIES (1) across intermediate agent_end.
+  const lenMsg = { role: "assistant", provider: "google-vertex", stopReason: "length", content: [] };
+  const len1 = await emit("message_end", { message: lenMsg });
+  assert.match(len1.message.errorMessage, /attempt 1\/1/);
+  await emit("agent_end", { messages: [len1.message] });
+  const lenExhausted = await emit("message_end", { message: lenMsg });
+  assert.match(lenExhausted.message.errorMessage, /after 1 retry/);
+  assert.equal(isRetryableAssistantError(lenExhausted.message), false);
+  assert.equal(state.thinkingLevel, "high");
+  await emit("agent_settled", { aborted: false });
   await emit("session_shutdown", {});
 });
 

@@ -31,6 +31,7 @@ export const IDLE_COMPACT_MIN_RETIRE_TOKENS = 40_000;
 export const IDLE_COMPACT_COOLDOWN_MS = 60_000;
 export const IDLE_SETTLE_DELAY_MS = 50;
 export const MAX_SILENT_STOP_RETRIES = 2;
+export const MAX_SILENT_LENGTH_RETRIES = 1;
 export const MAX_VERTEX_MALFORMED_RETRIES = 2;
 
 const IMAGE_SIZE_ERROR_RE = /\b413\b[\s\S]*Downloaded image content cannot exceed/i;
@@ -993,22 +994,28 @@ export default function providerResilienceExtension(
           return;
         }
 
+        const isLength = effectiveMsg.stopReason === "length";
+        const maxRetries = isLength ? MAX_SILENT_LENGTH_RETRIES : MAX_SILENT_STOP_RETRIES;
         silentStopRetries += 1;
-        if (silentStopRetries <= MAX_SILENT_STOP_RETRIES) {
+        if (silentStopRetries <= maxRetries) {
           return {
             message: {
               ...effectiveMsg,
               stopReason: "error",
-              errorMessage: `Google Vertex server_error: silent empty ${effectiveMsg.stopReason} response (attempt ${silentStopRetries}/${MAX_SILENT_STOP_RETRIES})`,
+              errorMessage: `Google Vertex server_error: silent empty ${effectiveMsg.stopReason} response (attempt ${silentStopRetries}/${maxRetries})`,
             } as unknown as typeof event.message,
           };
         }
 
+        const retryLabel = maxRetries === 1 ? "1 retry" : `${maxRetries} retries`;
+        const lengthHint = isLength
+          ? " (output token ceiling reached before completing text or tool calls; split large writes into modular files or targeted edits)"
+          : "";
         return {
           message: {
             ...effectiveMsg,
             stopReason: "error",
-            errorMessage: `Google Vertex empty response: model returned stopReason=${effectiveMsg.stopReason} with no text or tool calls after ${MAX_SILENT_STOP_RETRIES} retries`,
+            errorMessage: `Google Vertex empty response: model returned stopReason=${effectiveMsg.stopReason} with no text or tool calls${lengthHint} after ${retryLabel}`,
           } as unknown as typeof event.message,
         };
       }
